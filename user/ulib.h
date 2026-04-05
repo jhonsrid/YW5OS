@@ -1,0 +1,275 @@
+#pragma once
+
+/* User-space types */
+typedef unsigned char  uint8;
+typedef unsigned short uint16;
+typedef unsigned int   uint32;
+
+/* Syscall numbers (must match kernel trap.h) */
+#define SYS_exit    1
+#define SYS_fork    2
+#define SYS_wait    3
+#define SYS_write   4
+#define SYS_read    5
+#define SYS_kill    6
+#define SYS_exec    7
+#define SYS_fstat   8
+#define SYS_chdir   9
+#define SYS_dup     10
+#define SYS_getpid  11
+#define SYS_open    15
+#define SYS_mknod   17
+#define SYS_unlink  18
+#define SYS_link    19
+#define SYS_mkdir   20
+#define SYS_close   21
+#define SYS_pipe    22
+
+/* File flags */
+#define O_RDONLY    0x000
+#define O_WRONLY    0x001
+#define O_RDWR      0x002
+#define O_CREATE    0x200
+#define O_TRUNC     0x400
+
+/* Inode types */
+#define T_DIR   1
+#define T_FILE  2
+#define T_DEVICE 3
+
+#define DIRSIZ  30
+
+#define NULL ((void *)0)
+
+struct stat {
+    uint16 type;
+    uint16 mode;
+    uint32 dev;
+    uint32 ino;
+    uint16 nlink;
+    uint32 size;
+};
+
+struct dirent {
+    uint16 inum;
+    char name[DIRSIZ];
+};
+
+/* Syscalls */
+int   write(int fd, const void *buf, int n);
+int   read(int fd, void *buf, int n);
+int   fork(void);
+int   exec(const char *path, char **argv);
+void  exit(int status) __attribute__((noreturn));
+int   wait(void);
+int   wait2(int *status);
+int   waitpid(int pid, int *status, int options);
+int   pipe(int *fds);
+int   dup(int fd);
+int   open(const char *path, int flags);
+int   close(int fd);
+int   mknod(const char *path, int major, int minor);
+int   mkdir(const char *path);
+int   chdir(const char *path);
+int   getpid(void);
+int   fstat(int fd, struct stat *st);
+int   unlink(const char *path);
+int   link(const char *oldpath, const char *newpath);
+int   kill(int pid, int sig);
+int   chmod(const char *path, int mode);
+int   dup2(int oldfd, int newfd);
+int   readraw(void);
+int   setclock(unsigned int epoch);
+unsigned int gettime(void);
+void  *sbrk(int n);
+
+/* Signals */
+#define NSIG    16
+#define SIGHUP   1
+#define SIGINT   2
+#define SIGQUIT  3
+#define SIGKILL  9
+#define SIGTERM 15
+
+#define SIG_DFL ((void (*)(int))0)
+#define SIG_IGN ((void (*)(int))1)
+
+typedef void (*sighandler_t)(int);
+sighandler_t signal(int sig, sighandler_t handler);
+void  sigreturn(void);
+int   lseek(int fd, int offset, int whence);
+int   stat(const char *path, struct stat *st);
+int   uptime(void);
+char  *getcwd(char *buf, int size);
+
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+void  *fbmap(void);
+int   fbinfo(void *info);
+int   fbflip(void);
+
+/* Framebuffer info (matches kernel struct fbinfo) */
+struct fbinfo {
+    uint32 width;
+    uint32 height;
+    uint32 pitch;
+    uint32 bpp;
+    uint32 size;
+};
+
+/* Environment variables */
+char  *getenv(const char *name);
+int   setenv(const char *name, const char *value);
+int   unsetenv(const char *name);
+char  **environ_get(void);   /* Get raw environ array (for env command) */
+void  environ_init(void);    /* Called by _start */
+
+/* Memory allocation */
+void  *malloc(uint32 nbytes);
+void  *calloc(uint32 nmemb, uint32 size);
+void  *realloc(void *ptr, uint32 size);
+void  free(void *ap);
+
+/* String functions */
+int   strcmp(const char *a, const char *b);
+int   strncmp(const char *a, const char *b, int n);
+int   strlen(const char *s);
+char  *strchr(const char *s, int c);
+char  *strrchr(const char *s, int c);
+char  *strcpy(char *dst, const char *src);
+char  *strncpy(char *dst, const char *src, int n);
+char  *strcat(char *dst, const char *src);
+char  *strstr(const char *haystack, const char *needle);
+char  *strdup(const char *s);
+char  *strtok(char *str, const char *delim);
+int   memcmp(const void *a, const void *b, int n);
+void  *memset(void *dst, int c, int n);
+void  *memmove(void *dst, const void *src, int n);
+void  *memcpy(void *dst, const void *src, int n);
+
+/* Time */
+long  time(long *t);
+long  clock(void);
+void  *localtime(const long *t);
+void  sleep(int seconds);
+
+/* ctype */
+int   isdigit(int c);
+int   isalpha(int c);
+int   isalnum(int c);
+int   isspace(int c);
+int   isupper(int c);
+int   islower(int c);
+int   toupper(int c);
+int   tolower(int c);
+
+/* I/O */
+int   printf(const char *fmt, ...);
+int   sprintf(char *buf, const char *fmt, ...);
+int   snprintf(char *buf, int size, const char *fmt, ...);
+char  *gets(char *buf, int max);
+int   atoi(const char *s);
+int   sscanf(const char *str, const char *fmt, ...);
+void  perror(const char *s);
+char  *strerror(int errnum);
+
+/* String tokenizing */
+char  *strpbrk(const char *s, const char *accept);
+int   strspn(const char *s, const char *accept);
+int   strcspn(const char *s, const char *reject);
+
+/* Search */
+void  *bsearch(const void *key, const void *base, int nmemb, int size,
+               int (*cmp)(const void *, const void *));
+
+/* CLI argument parsing */
+extern int optind;
+extern int optopt;
+extern char *optarg;
+int   getopt(int argc, char **argv, const char *optstring);
+
+/* Process cleanup */
+int   atexit(void (*func)(void));
+
+/* Terminal */
+int   isatty(int fd);
+long  strtol(const char *s, char **endp, int base);
+unsigned long strtoul(const char *s, char **endp, int base);
+void  qsort(void *base, int nmemb, int size, int (*cmp)(const void *, const void *));
+void  abort(void) __attribute__((noreturn));
+int   abs(int n);
+
+/* errno */
+extern int errno;
+#define ENOENT  2
+#define EBADF   9
+#define ENOMEM  12
+#define EACCES  13
+#define EEXIST  17
+#define EINVAL  22
+#define ENOSYS  38
+
+/* setjmp/longjmp */
+typedef uint32 jmp_buf[16];  /* r4-r11, sp, lr + padding */
+int   setjmp(jmp_buf env);
+void  longjmp(jmp_buf env, int val) __attribute__((noreturn));
+
+/* Directory reading */
+typedef struct {
+    int fd;
+} DIR;
+DIR   *opendir(const char *path);
+struct dirent *readdir(DIR *d);
+int   closedir(DIR *d);
+
+/* File access check */
+int   access(const char *path, int mode);
+#define F_OK 0
+#define R_OK 4
+#define W_OK 2
+#define X_OK 1
+
+/* FILE* stdio */
+#define STDIO_BUFSIZ 512
+#define FOPEN_MAX 16
+#define EOF (-1)
+
+typedef struct _FILE {
+    int fd;
+    int flags;          /* _F_READ, _F_WRITE, _F_EOF, _F_ERR */
+    char *buf;
+    int bufsiz;
+    int rpos;           /* Read position in buffer */
+    int rend;           /* End of valid data in buffer */
+    int wpos;           /* Write position in buffer */
+} FILE;
+
+#define _F_READ   0x01
+#define _F_WRITE  0x02
+#define _F_EOF    0x04
+#define _F_ERR    0x08
+#define _F_ALLOC  0x10  /* Buffer was malloc'd */
+
+extern FILE *stdin;
+extern FILE *stdout;
+extern FILE *stderr;
+
+FILE  *fopen(const char *path, const char *mode);
+int   fclose(FILE *f);
+int   fflush(FILE *f);
+int   fread(void *ptr, int size, int nmemb, FILE *f);
+int   fwrite(const void *ptr, int size, int nmemb, FILE *f);
+int   fgetc(FILE *f);
+int   fputc(int c, FILE *f);
+char  *fgets(char *s, int size, FILE *f);
+int   fputs(const char *s, FILE *f);
+int   fprintf(FILE *f, const char *fmt, ...);
+int   fseek(FILE *f, int offset, int whence);
+int   ftell(FILE *f);
+int   feof(FILE *f);
+int   ferror(FILE *f);
+void  clearerr(FILE *f);
+FILE  *fdopen(int fd, const char *mode);
+int   fileno(FILE *f);
+void  stdio_init(void);  /* Called by _start */

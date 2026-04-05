@@ -1,0 +1,9 @@
+*.bin
+*.o
+*.elf
+*.img
+user/_*
+mkfs
+tcc/
+tcc_build/
+

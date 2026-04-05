@@ -1,0 +1,462 @@
+/*
+ * sh.c - Simple shell
+ *
+ * Supports:
+ *   - Command execution: cmd arg1 arg2 ...
+ *   - Pipes: cmd1 | cmd2
+ *   - Output redirect: cmd > file, cmd >> file
+ *   - Input redirect: cmd < file
+ *   - Shell scripts: sh script.sh or ./script.sh (reads lines and executes)
+ *   - Builtins: cd, export, env
+ */
+
+#include "ulib.h"
+
+#define MAXARGS 10
+#define MAXLINE 256
+#define HISTSIZE 32
+
+static int last_status;  /* Exit status of last command ($?) */
+
+/* ---- Command history ---- */
+static char history[HISTSIZE][MAXLINE];
+static int hist_count;   /* Total commands stored */
+
+static void hist_add(const char *cmd)
+{
+    if (cmd[0] == 0) return;
+    /* Don't add duplicates of the last command */
+    if (hist_count > 0 &&
+        strcmp(history[(hist_count - 1) % HISTSIZE], cmd) == 0)
+        return;
+    strcpy(history[hist_count % HISTSIZE], cmd);
+    hist_count++;
+}
+
+/*
+ * readline - Read a line with history support using readraw().
+ *            Handles: printable chars, backspace, Enter, Up/Down arrows.
+ *            Returns NULL on EOF (Ctrl-D on empty line).
+ */
+static char *
+readline(char *buf, int max)
+{
+    int pos = 0;
+    int hist_pos = hist_count;  /* Points past the end = current input */
+    char saved[MAXLINE] = {0};  /* Saves current input when browsing history */
+    int saved_valid = 0;
+
+    buf[0] = 0;
+
+    for (;;) {
+        int c = readraw();
+        if (c < 0) return NULL;
+
+        if (c == '\n' || c == '\r') {
+            write(1, "\n", 1);
+            buf[pos] = 0;
+            return buf;
+        }
+
+        if (c == 4) {  /* Ctrl-D */
+            if (pos == 0) return NULL;
+            continue;
+        }
+
+        if (c == '\b' || c == 0x7F) {  /* Backspace */
+            if (pos > 0) {
+                pos--;
+                write(1, "\b \b", 3);
+            }
+            continue;
+        }
+
+        if (c == 21) {  /* Ctrl-U: kill line */
+            while (pos > 0) {
+                pos--;
+                write(1, "\b \b", 3);
+            }
+            buf[0] = 0;
+            continue;
+        }
+
+        if (c == 27) {  /* ESC — start of arrow key sequence */
+            int c2 = readraw();
+            if (c2 != '[') continue;
+            int c3 = readraw();
+
+            if (c3 == 'A') {  /* Up arrow */
+                if (hist_pos <= 0 || hist_pos <= hist_count - HISTSIZE)
+                    continue;
+                /* Save current input on first up-press */
+                if (hist_pos == hist_count && !saved_valid) {
+                    buf[pos] = 0;
+                    strcpy(saved, buf);
+                    saved_valid = 1;
+                }
+                hist_pos--;
+                /* Clear current line on screen */
+                while (pos > 0) { write(1, "\b \b", 3); pos--; }
+                /* Copy history entry to buffer */
+                strcpy(buf, history[hist_pos % HISTSIZE]);
+                pos = strlen(buf);
+                write(1, buf, pos);
+                continue;
+            }
+
+            if (c3 == 'B') {  /* Down arrow */
+                if (hist_pos >= hist_count)
+                    continue;
+                hist_pos++;
+                /* Clear current line */
+                while (pos > 0) { write(1, "\b \b", 3); pos--; }
+                if (hist_pos == hist_count) {
+                    /* Restore saved input */
+                    if (saved_valid) {
+                        strcpy(buf, saved);
+                        saved_valid = 0;
+                    } else {
+                        buf[0] = 0;
+                    }
+                } else {
+                    strcpy(buf, history[hist_pos % HISTSIZE]);
+                }
+                pos = strlen(buf);
+                write(1, buf, pos);
+                continue;
+            }
+
+            /* Ignore other escape sequences (Left, Right, etc.) */
+            continue;
+        }
+
+        /* Regular printable character */
+        if (c >= 32 && c < 127 && pos < max - 1) {
+            buf[pos++] = c;
+            char ch = c;
+            write(1, &ch, 1);
+        }
+    }
+}
+
+static char whitespace[] = " \t\r\n";
+
+static int
+is_whitespace(char c)
+{
+    for (char *p = whitespace; *p; p++)
+        if (c == *p) return 1;
+    return 0;
+}
+
+/* Skip whitespace, return pointer to next token start (or end of string) */
+static char *
+skip_ws(char *s)
+{
+    while (*s && is_whitespace(*s)) s++;
+    return s;
+}
+
+/* Find end of current token */
+static char *
+skip_token(char *s)
+{
+    while (*s && !is_whitespace(*s) && *s != '|' && *s != '>' && *s != '<')
+        s++;
+    return s;
+}
+
+/* Parse one simple command (no pipes). Returns pointer past the command. */
+static int out_append;  /* Set by parse_cmd when >> is used */
+
+static char *
+parse_cmd(char *line, char **argv, int *argc, char **infile, char **outfile)
+{
+    *argc = 0;
+    *infile = *outfile = NULL;
+    out_append = 0;
+
+    char *s = skip_ws(line);
+
+    while (*s && *s != '|') {
+        if (*s == '>') {
+            s++;
+            if (*s == '>') { out_append = 1; s++; }
+            s = skip_ws(s);
+            *outfile = s;
+            s = skip_token(s);
+            if (*s) *s++ = 0;
+        } else if (*s == '<') {
+            s = skip_ws(s + 1);
+            *infile = s;
+            s = skip_token(s);
+            if (*s) *s++ = 0;
+        } else {
+            if (*argc < MAXARGS) {
+                argv[*argc] = s;
+                (*argc)++;
+            }
+            s = skip_token(s);
+            if (*s) *s++ = 0;
+        }
+        s = skip_ws(s);
+    }
+
+    if (*argc < MAXARGS)
+        argv[*argc] = NULL;
+
+    return s;
+}
+
+static void runcmd(char *line);
+
+/* Expand $? in a command line */
+static void
+expand_vars(const char *in, char *out, int outsz)
+{
+    int ei = 0;
+    for (int i = 0; in[i] && ei < outsz - 12; i++) {
+        if (in[i] == '$' && in[i+1] == '?') {
+            char num[12];
+            sprintf(num, "%d", last_status);
+            for (int j = 0; num[j]; j++)
+                out[ei++] = num[j];
+            i++;
+        } else {
+            out[ei++] = in[i];
+        }
+    }
+    out[ei] = 0;
+}
+
+/*
+ * is_script - Check if a file is a shell script (.sh extension or #!/bin/sh).
+ */
+static int
+is_script(const char *path)
+{
+    /* Check .sh extension */
+    int len = strlen(path);
+    if (len >= 3 && strcmp(path + len - 3, ".sh") == 0)
+        return 1;
+    /* Check shebang */
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    char hdr[10] = {0};
+    read(fd, hdr, 9);
+    close(fd);
+    if (hdr[0] == '#' && hdr[1] == '!')
+        return 1;
+    return 0;
+}
+
+/*
+ * run_script - Execute a shell script by reading lines and running each.
+ */
+static void
+run_script(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        printf("sh: cannot open %s\n", path);
+        return;
+    }
+
+    char line[MAXLINE];
+    int pos = 0;
+    char c;
+
+    while (read(fd, &c, 1) == 1) {
+        if (c == '\n' || c == '\r') {
+            line[pos] = 0;
+            if (pos > 0 && line[0] != '#') {
+                char expanded[MAXLINE];
+                expand_vars(line, expanded, MAXLINE);
+                runcmd(expanded);
+            }
+            pos = 0;
+        } else if (pos < MAXLINE - 1) {
+            line[pos++] = c;
+        }
+    }
+    if (pos > 0) {
+        line[pos] = 0;
+        if (line[0] != '#') {
+            char expanded[MAXLINE];
+            expand_vars(line, expanded, MAXLINE);
+            runcmd(expanded);
+        }
+    }
+    close(fd);
+}
+
+static void
+runcmd(char *line)
+{
+    char *argv[MAXARGS + 1];
+    int argc;
+    char *infile, *outfile;
+
+    /* Check for pipe */
+    char *pipe_pos = strchr(line, '|');
+
+    if (pipe_pos) {
+        /* Split at pipe */
+        *pipe_pos = 0;
+        char *left = line;
+        char *right = pipe_pos + 1;
+
+        int pfd[2];
+        if (pipe(pfd) < 0) {
+            printf("sh: pipe failed\n");
+            return;
+        }
+
+        /* Left side of pipe */
+        if (fork() == 0) {
+            close(1);
+            dup(pfd[1]);
+            close(pfd[0]);
+            close(pfd[1]);
+            runcmd(left);
+            exit(0);
+        }
+
+        /* Right side of pipe */
+        if (fork() == 0) {
+            close(0);
+            dup(pfd[0]);
+            close(pfd[0]);
+            close(pfd[1]);
+            runcmd(right);
+            exit(0);
+        }
+
+        close(pfd[0]);
+        close(pfd[1]);
+        wait();
+        wait();
+        return;
+    }
+
+    /* No pipe — simple command */
+    parse_cmd(line, argv, &argc, &infile, &outfile);
+
+    if (argc == 0)
+        return;
+
+    /* Builtins */
+    if (strcmp(argv[0], "cd") == 0) {
+        if (argc < 2)
+            printf("usage: cd dir\n");
+        else if (chdir(argv[1]) < 0)
+            printf("cd: cannot cd %s\n", argv[1]);
+        return;
+    }
+    if (strcmp(argv[0], "export") == 0) {
+        if (argc < 2) {
+            printf("usage: export NAME=VALUE\n");
+        } else {
+            char *eq = strchr(argv[1], '=');
+            if (eq) {
+                *eq = 0;
+                setenv(argv[1], eq + 1);
+                *eq = '=';
+            } else {
+                printf("export: missing '='\n");
+            }
+        }
+        return;
+    }
+    if (strcmp(argv[0], "env") == 0) {
+        char **e = environ_get();
+        for (int i = 0; e[i]; i++)
+            printf("%s\n", e[i]);
+        return;
+    }
+
+    /* Shell script execution: "sh script.sh" or "script.sh" */
+    if (strcmp(argv[0], "sh") == 0 && argc >= 2) {
+        run_script(argv[1]);
+        return;
+    }
+    if (is_script(argv[0])) {
+        run_script(argv[0]);
+        return;
+    }
+    /* Also check /bin path */
+    if (argv[0][0] != '/') {
+        char spath[64];
+        snprintf(spath, sizeof(spath), "/bin/%s", argv[0]);
+        if (is_script(spath)) {
+            run_script(spath);
+            return;
+        }
+    }
+
+    /* Fork and exec */
+    int pid = fork();
+    if (pid == 0) {
+        /* Child: handle redirects */
+        if (infile) {
+            close(0);
+            if (open(infile, O_RDONLY) < 0) {
+                printf("sh: cannot open %s\n", infile);
+                exit(1);
+            }
+        }
+        if (outfile) {
+            close(1);
+            int oflags = O_WRONLY | O_CREATE;
+            if (out_append) {
+                int fd = open(outfile, oflags);
+                if (fd < 0) { printf("sh: cannot open %s\n", outfile); exit(1); }
+                lseek(fd, 0, SEEK_END);
+            } else {
+                if (open(outfile, oflags | O_TRUNC) < 0) {
+                    printf("sh: cannot create %s\n", outfile);
+                    exit(1);
+                }
+            }
+        }
+
+        exec(argv[0], argv);
+        /* If bare name failed, try /bin/<name> */
+        if (argv[0][0] != '/') {
+            char path[64];
+            snprintf(path, sizeof(path), "/bin/%s", argv[0]);
+            exec(path, argv);
+        }
+        printf("sh: %s: command not found\n", argv[0]);
+        exit(1);
+    } else if (pid > 0) {
+        wait2(&last_status);
+    } else {
+        printf("sh: fork failed\n");
+    }
+}
+
+int main(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    char buf[MAXLINE];
+
+    /* Set default environment if not already set */
+    if (!getenv("PATH"))  setenv("PATH", "/bin");
+    if (!getenv("HOME"))  setenv("HOME", "/");
+
+    for (;;) {
+        printf("$ ");
+        if (readline(buf, MAXLINE) == NULL)
+            break;
+        if (buf[0] == 0)
+            continue;
+
+        hist_add(buf);
+
+        char expanded[MAXLINE];
+        expand_vars(buf, expanded, MAXLINE);
+        runcmd(expanded);
+    }
+    return 0;
+}
