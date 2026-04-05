@@ -30,6 +30,7 @@
 #define HPTXSTS2    USB_REG(0x410)
 #define HAINT       USB_REG(0x414)
 #define HAINTMSK    USB_REG(0x418)
+#define HFNUM       USB_REG(0x408)
 #define HPRT        USB_REG(0x440)
 
 /* Host channel registers (channel n) */
@@ -82,7 +83,10 @@
 #define HCCHAR_EPDIR_IN        (1 << 15)
 #define HCCHAR_LSDEV           (1 << 17)
 #define HCCHAR_EPTYPE_CTRL     (0 << 18)
+#define HCCHAR_EPTYPE_ISOC     (1 << 18)
+#define HCCHAR_EPTYPE_BULK     (2 << 18)
 #define HCCHAR_EPTYPE_INTR     (3 << 18)
+#define HCCHAR_ODDFRM          (1 << 29)
 #define HCCHAR_DEVADDR_SHIFT   22
 #define HCCHAR_CHEN            (1 << 31)
 #define HCCHAR_CHDIS           (1 << 30)
@@ -192,11 +196,24 @@ struct usb_setup {
     uint16 wLength;
 } __attribute__((packed));
 
+/* USB Audio Class */
+#define USB_CLASS_AUDIO        0x01
+#define USB_SUBCLASS_STREAMING 0x02
+
 /* DWC2 driver functions */
 void dwc2_init(void);
 int  dwc2_control_msg(int addr, struct usb_setup *setup, void *data, int len);
 int  dwc2_interrupt_in(int addr, int ep, int mps, void *buf, int len, int *toggle);
+int  dwc2_isochronous_out(int addr, int ep, int mps, void *buf, int len);
+
+/* Shared USB enumeration helpers (defined in usb_kbd.c) */
+int  usb_enumerate(int new_addr, int *out_class);
+int  hub_port_reset(int hub_addr, int port);
 
 /* USB keyboard functions */
 void usb_kbd_init(void);
 void usb_kbd_poll(void);
+
+/* USB audio functions */
+void usb_audio_init(void);
+void audio_timer_irq(void);

@@ -19,7 +19,7 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
         $(K)/spinlock.o $(K)/bio.o $(K)/log.o \
         $(K)/fs.o $(K)/file.o $(K)/pipe.o $(K)/console.o \
         $(K)/mailbox.o $(K)/fb.o $(K)/font8x16.o $(K)/emmc.o \
-        $(K)/usb_dwc2.o $(K)/usb_kbd.o \
+        $(K)/usb_dwc2.o $(K)/usb_kbd.o $(K)/usb_audio.o \
         $(K)/syscall.o $(K)/proc.o $(K)/kernel.o
 
 # --- User programs ---
@@ -30,7 +30,7 @@ USER_COMMON = user/entry.o user/usys.o user/ulib.o user/stdio.o user/setjmp.o
 USER_PROGS = user/_init user/_sh user/_echo user/_cat user/_ls \
              user/_mkdir user/_rm user/_wc user/_memtest user/_gfxtest \
              user/_runtests user/_pwd user/_sleep user/_chmod user/_more user/_date user/_clear \
-             user/_bounce user/_tcc
+             user/_bounce user/_beep user/_tcc
 all: kernel.elf fs.img
 
 # --- Host tools ---
@@ -119,7 +119,8 @@ QFLAGS = -machine raspi0 -serial null -serial stdio -monitor none -display none 
          -drive file=fs.img,format=raw,if=sd
 
 run: kernel.elf fs.img
-	$(QEMU) -machine raspi0 -serial null -serial stdio -drive file=fs.img,format=raw,if=sd -device usb-kbd -kernel $<
+	$(QEMU) -machine raspi0 -serial null -serial stdio -drive file=fs.img,format=raw,if=sd \
+	    -device usb-kbd -device usb-audio,audiodev=snd -audiodev coreaudio,id=snd,out.buffer-count=4 -kernel $<
 
 test: kernel.elf fs.img
 	./tests/runtests.sh
@@ -134,7 +135,7 @@ clean:
 	rm -f user/_mkdir user/_rm user/_wc user/_gfxtest
 	rm -f user/_pwd user/_sleep user/_chmod user/_more user/_date user/_clear
 	rm -f user/_memtest user/_runtests tests/*.o
-	rm -f user/_bounce
+	rm -f user/_bounce user/_beep
 	@echo "(user/_tcc preserved — rebuild with ./build-tcc.sh)"
 
 .PHONY: all run test debug clean

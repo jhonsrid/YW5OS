@@ -43,6 +43,7 @@ typedef uint32_t uint32;
 #define CONSOLE     1
 #define DEV_NULL    2
 #define DEV_ZERO    3
+#define DEV_AUDIO   4
 
 /* FS magic number */
 #define FSMAGIC     0x10203040

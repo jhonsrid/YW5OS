@@ -76,9 +76,9 @@ static void ms_delay(int ms) {
 
 /*
  * Enumerate a USB device at addr 0, assign given address.
- * Returns bDeviceClass, or -1 on failure.
+ * Returns 0 on success, -1 on failure. *out_class = bDeviceClass.
  */
-static int usb_enumerate(int new_addr, int *out_class)
+int usb_enumerate(int new_addr, int *out_class)
 {
     struct usb_setup setup;
     static uint8 buf[64] __attribute__((aligned(4)));
@@ -123,7 +123,7 @@ static int usb_enumerate(int new_addr, int *out_class)
 /*
  * Power a hub port and reset it to enable downstream device.
  */
-static int hub_port_reset(int hub_addr, int port)
+int hub_port_reset(int hub_addr, int port)
 {
     struct usb_setup setup;
     static uint8 status_buf[8] __attribute__((aligned(4)));

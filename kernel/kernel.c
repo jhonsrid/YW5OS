@@ -58,9 +58,14 @@ void kernel_main(void)
     /* USB keyboard (optional — only if -device usb-kbd is present) */
     usb_kbd_init();
 
-    /* Phase 10: Console device */
+    /* USB audio output (optional — only if -device usb-audio is present) */
+    usb_audio_init();
+
+    /* Phase 10: Console device + audio device */
     extern void consoleinit(void);
     consoleinit();
+    extern void audioinit(void);
+    audioinit();
     uart_intr_enable();
 
     /* Phase 4+: Processes */

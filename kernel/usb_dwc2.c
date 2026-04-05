@@ -239,6 +239,46 @@ int dwc2_control_msg(int addr, struct usb_setup *setup, void *data, int len)
 }
 
 /*
+ * dwc2_isochronous_out - Execute one isochronous OUT transfer.
+ *                        Returns 0 on success, -1 on error.
+ *                        Uses channel 2.
+ */
+int dwc2_isochronous_out(int addr, int ep, int mps, void *buf, int len)
+{
+    int ch = 2;
+    uint32 speed = (HPRT & HPRT_SPD_MASK) >> 17;
+    uint32 lsdev = (speed == 2) ? HCCHAR_LSDEV : 0;
+
+    HCINT(ch) = 0xFFFFFFFF;
+    HCINTMSK(ch) = HCINT_XFERCOMPL | HCINT_CHHLTD |
+                   HCINT_XACTERR | HCINT_ACK;
+
+    /* Schedule for the next frame based on current frame parity */
+    uint32 oddfrm = (HFNUM & 1) ? 0 : HCCHAR_ODDFRM;
+
+    HCTSIZ(ch) = (len << HCTSIZ_XFERSIZE_SHIFT) |
+                 (1 << HCTSIZ_PKTCNT_SHIFT) |
+                 HCTSIZ_PID_DATA0;
+
+    HCDMA(ch) = (uint32)buf;
+
+    HCCHAR(ch) = (mps << HCCHAR_MPS_SHIFT) |
+                 (ep << HCCHAR_EPNUM_SHIFT) |
+                 HCCHAR_EPTYPE_ISOC |
+                 (addr << HCCHAR_DEVADDR_SHIFT) |
+                 lsdev | oddfrm |
+                 HCCHAR_CHEN;
+
+    uint32 intr = channel_wait(ch);
+    HCINT(ch) = intr;
+
+    if (intr & (HCINT_XFERCOMPL | HCINT_ACK))
+        return 0;
+
+    return -1;
+}
+
+/*
  * dwc2_interrupt_in - Execute one interrupt IN transfer.
  *                     Returns bytes received (0 if NAK), or -1 on error.
  *                     toggle is updated for DATA0/DATA1 alternation.

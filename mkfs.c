@@ -429,6 +429,7 @@ int main(int argc, char *argv[])
     mkfs_mknod(devdir, "console", 1);
     mkfs_mknod(devdir, "null", 2);
     mkfs_mknod(devdir, "zero", 3);
+    mkfs_mknod(devdir, "audio", 4);
 
     /* Create /lib with crt1.o, libc.a, libtcc1.a */
     printf("mkfs: creating /lib\n");

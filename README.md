@@ -11,14 +11,15 @@ yw5os is a simple operating system targeted at the Raspberry Pi Zero QEMU (since
 - Persistent filesystem on SD card (BCM2835 EMMC driver, 64 MB, ~8 MB max file, rwx permissions, survives reboot)
 - Pipes and I/O redirection (`|`, `>`, `>>`, `<`)
 - USB HID keyboard (DWC2 host controller driver, HID boot protocol, `make run`)
-- Device nodes: `/dev/console` (UART), `/dev/null`, `/dev/zero`
+- USB audio output (USB Audio Class 1.0, 48kHz 16-bit stereo via `/dev/audio`)
+- Device nodes: `/dev/console` (UART), `/dev/null`, `/dev/zero`, `/dev/audio`
 - Real-time clock: build timestamp in `/etc/epoch`, `date` command, `time()`/`localtime()` support
 - Interactive console with line editing (IRQ-driven UART input, Ctrl-C/Ctrl-U/Ctrl-D)
 - 640x480 framebuffer console (BCM2835 mailbox GPU interface, zap-vga16 font)
 - User-space graphics via framebuffer mmap with page flipping for smooth animation
 - Signal handling: `signal()`, `kill()`, Ctrl-C sends SIGINT, custom handlers with `sigreturn()`
 - Shell with command execution, pipes, redirection, `cd`, `export`, `env`, command history (Up/Down arrows)
-- User programs: echo, cat, ls, mkdir, rm, wc, pwd, sleep, memtest, gfxtest, runtests
+- User programs: echo, cat, ls, mkdir, rm, wc, pwd, sleep, beep, memtest, gfxtest, runtests
 - Automated tests (`make test`)
 
 ## User-Space C Library
@@ -83,12 +84,12 @@ sudo pacman -S qemu-system-arm
 
 ```bash
 make          # Build kernel, user programs, and filesystem image
-make run      # Boot with framebuffer + USB keyboard
+make run      # Boot with framebuffer + USB keyboard + USB audio
 make test     # Build, boot and run automated tests
 make clean    # Remove all build artifacts
 ```
 
-`make run` opens a graphical window (640x480) with a framebuffer console and USB keyboard. Type directly into the display. UART serial input continues to work simultaneously in the terminal. The filesystem is stored in `fs.img` which is passed to QEMU as an SD card.
+`make run` opens a graphical window (640x480) with a framebuffer console, USB keyboard, and USB audio output (routed to host speakers via CoreAudio). Type directly into the display. UART serial input continues to work simultaneously in the terminal. The filesystem is stored in `fs.img` which is passed to QEMU as an SD card.
 
 # Framebuffer Graphics
 
@@ -100,6 +101,28 @@ $ gfxtest    # Draws color bars, shapes, and lines on the display
 
 The `fbmap()` syscall maps the 640x480x32bpp framebuffer at a user virtual address. `fbinfo()` returns resolution, pitch, and size. See `user/gfxtest.c` for an example.
 
+# Sound
+
+Audio output is provided via a USB Audio Class 1.0 driver. The QEMU `usb-audio` device streams 48 kHz, 16-bit signed stereo PCM from `/dev/audio` to the host speaker.
+
+> **Note:** The Raspberry Pi Zero does not have a 3.5mm headphone jack. Audio output requires a USB audio device — either QEMU's emulated `usb-audio` device (included in `make run`) or a physical USB audio dongle on real hardware.
+
+```bash
+$ beep              # 440 Hz tone for 1 second
+$ beep 880 500      # 880 Hz for 500ms
+```
+
+Programs write raw PCM samples (48 kHz, 16-bit signed LE, stereo) to `/dev/audio`:
+
+```c
+int fd = open("/dev/audio", O_WRONLY);
+short samples[96];  /* 48 stereo frames = 1ms of audio */
+/* fill samples... */
+write(fd, samples, sizeof(samples));
+close(fd);
+```
+
+The kernel driver handles USB isochronous scheduling — it sends one 192-byte packet per 1ms USB frame. A ring buffer (~64ms) absorbs jitter between user writes and USB transmission. If the buffer underruns, silence is sent to keep the stream alive. See `user/beep.c` for a complete example.
 
 # Shell Commands
 
@@ -118,6 +141,7 @@ Programs live in `/bin/`. The shell automatically searches `/bin/` when a bare c
 | `date -s EPOCH` | Set clock from Unix timestamp |
 | `pwd` | Print working directory |
 | `sleep N` | Sleep for N seconds |
+| `beep [freq] [ms]` | Play a tone through USB audio (default: 440 Hz, 1000 ms) |
 | `memtest` | Test sbrk/malloc/free |
 | `gfxtest` | Draw graphics to framebuffer |
 | `chmod MODE file` | Change file permissions (octal, e.g. 755, 644) |

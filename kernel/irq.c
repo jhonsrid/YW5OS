@@ -21,6 +21,7 @@
 #include "types.h"
 #include "irq.h"
 #include "timer.h"
+#include "usb.h"
 #include "uart.h"
 #include "printf.h"
 
