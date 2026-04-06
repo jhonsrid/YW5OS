@@ -8,7 +8,7 @@ yw5os is a simple operating system targeted at the Raspberry Pi Zero QEMU (since
 - Virtual memory (ARMv6 MMU with two-level page tables)
 - Unix process model: fork, exec, wait, exit, kill
 - ELF32 binary loader (with flat binary fallback)
-- Persistent filesystem on SD card (BCM2835 EMMC driver, 64 MB, ~8 MB max file, rwx permissions, survives reboot)
+- Persistent filesystem on SD card (BCM2835 EMMC driver, 128 MB, 4 KB blocks, rwx permissions, survives reboot)
 - Pipes and I/O redirection (`|`, `>`, `>>`, `<`)
 - USB HID keyboard (DWC2 host controller driver, HID boot protocol, `make run`)
 - USB audio output (USB Audio Class 1.0, 48kHz 16-bit stereo via `/dev/audio`)
@@ -19,7 +19,7 @@ yw5os is a simple operating system targeted at the Raspberry Pi Zero QEMU (since
 - User-space graphics via framebuffer mmap with page flipping for smooth animation
 - Signal handling: `signal()`, `kill()`, Ctrl-C sends SIGINT, custom handlers with `sigreturn()`
 - Shell with command execution, pipes, redirection, `cd`, `export`, `env`, command history (Up/Down arrows)
-- User programs: echo, cat, ls, mkdir, rm, wc, pwd, sleep, beep, memtest, gfxtest, runtests
+- User programs: echo, cat, ls, mkdir, rm, wc, pwd, sleep, beep, play, memtest, gfxtest, runtests
 - Automated tests (`make test`)
 
 ## User-Space C Library
@@ -110,6 +110,7 @@ Audio output is provided via a USB Audio Class 1.0 driver. The QEMU `usb-audio` 
 ```bash
 $ beep              # 440 Hz tone for 1 second
 $ beep 880 500      # 880 Hz for 500ms
+$ play /media/test.wav  # Play a WAV file
 ```
 
 Programs write raw PCM samples (48 kHz, 16-bit signed LE, stereo) to `/dev/audio`:
@@ -122,7 +123,7 @@ write(fd, samples, sizeof(samples));
 close(fd);
 ```
 
-The kernel driver handles USB isochronous scheduling — it sends one 192-byte packet per 1ms USB frame. A ring buffer (~64ms) absorbs jitter between user writes and USB transmission. If the buffer underruns, silence is sent to keep the stream alive. See `user/beep.c` for a complete example.
+The kernel driver handles USB isochronous scheduling — it sends 192-byte packets (48 stereo frames per 1ms USB frame) from a ring buffer. See `user/beep.c` for tone generation and `user/play.c` for WAV file playback.
 
 # Shell Commands
 
@@ -142,6 +143,7 @@ Programs live in `/bin/`. The shell automatically searches `/bin/` when a bare c
 | `pwd` | Print working directory |
 | `sleep N` | Sleep for N seconds |
 | `beep [freq] [ms]` | Play a tone through USB audio (default: 440 Hz, 1000 ms) |
+| `play file.wav` | Play a 16-bit stereo WAV file (44.1/48kHz) |
 | `memtest` | Test sbrk/malloc/free |
 | `gfxtest` | Draw graphics to framebuffer |
 | `chmod MODE file` | Change file permissions (octal, e.g. 755, 644) |

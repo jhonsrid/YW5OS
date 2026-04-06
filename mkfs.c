@@ -19,7 +19,7 @@ typedef unsigned short uint16;
 typedef unsigned int   uint32;
 
 /* Include only the FS constants and structures, not our kernel headers */
-#define BSIZE       512
+#define BSIZE       4096
 #define NDIRECT     11
 #define NINDIRECT   (BSIZE / sizeof(uint32))
 #define NDINDIRECT  (NINDIRECT * NINDIRECT)
@@ -51,7 +51,7 @@ struct dirent {
 #define BPB (BSIZE * 8)
 #define BBLOCK(b, sb) ((b) / BPB + (sb).bmapstart)
 
-#define FSSIZE  131072  /* Total blocks (64 MB — must be power-of-2 for QEMU SD) */
+#define FSSIZE  32768   /* Total blocks (128 MB at 4096 bytes/block — must be power-of-2 for QEMU SD) */
 #define NINODES 1024
 
 /* static_assert that dinode is 64 bytes */

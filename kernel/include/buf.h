@@ -3,7 +3,7 @@
 #include "types.h"
 #include "fs.h"
 
-#define NBUF 256
+#define NBUF 64
 
 struct buf {
     int valid;

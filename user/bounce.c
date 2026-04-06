@@ -100,6 +100,41 @@ static void drawnumber(int px, int py, int n, uint32 color)
 #define CYAN    0xFF00FFFF
 #define BG      0xFF001030
 
+/* --- Sound effects ---
+ * /dev/audio is 48kHz 16-bit stereo. We pre-build two short, linearly-decaying
+ * square-wave "thock" buffers (one for the floor, one for the walls) and write
+ * them on bounce events. Effects are short enough to fit in the kernel's
+ * ~200ms ring buffer without blocking the animation. */
+#define SFX_RATE       48000
+#define SFX_CH         2
+#define SFX_MS_FLOOR   70
+#define SFX_MS_WALL    35
+#define SFX_FRAMES_FLOOR ((SFX_RATE * SFX_MS_FLOOR) / 1000)
+#define SFX_FRAMES_WALL  ((SFX_RATE * SFX_MS_WALL) / 1000)
+
+static short sfx_floor[SFX_FRAMES_FLOOR * SFX_CH];
+static short sfx_wall [SFX_FRAMES_WALL  * SFX_CH];
+static int audio_fd = -1;
+
+/* Build a decaying square wave: amplitude ramps linearly from peak to 0. */
+static void buildsfx(short *buf, int frames, int freq, int peak)
+{
+    int half_period = SFX_RATE / (2 * freq);
+    if (half_period < 1) half_period = 1;
+    for (int i = 0; i < frames; i++) {
+        int amp = (peak * (frames - i)) / frames;
+        short v = ((i / half_period) & 1) ? (short)amp : (short)-amp;
+        buf[i * SFX_CH]     = v;
+        buf[i * SFX_CH + 1] = v;
+    }
+}
+
+static void playsfx(const short *buf, int frames)
+{
+    if (audio_fd < 0) return;
+    write(audio_fd, (const char *)buf, frames * SFX_CH * (int)sizeof(short));
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -119,22 +154,33 @@ int main(int argc, char **argv)
     fb1 = fb + fb_h * stride;
     back = 0;
 
-    int bx = 100, by = 200, dx = 4, dy = 3, br = 20;
+    /* Ball physics with gravity, fixed-point (scale 256) for sub-pixel precision.
+       Ball is large; gravity pulls down; bounces elastically off sides and bottom.
+       Released from rest part-way down, so it never climbs above its release
+       height and therefore never reaches the top. */
+    int br = 80;
+    int bx_s = 150 * 256;
+    int release_y = (int)fb_h / 3;        /* never goes above this */
+    int by_s = release_y * 256;
+    int dx_s = 3 * 256;                   /* horizontal velocity */
+    int dy_s = 0;                         /* vertical velocity (starts at rest) */
+    const int gravity = 40;               /* ~0.16 px/frame^2 */
+
+    /* Build sound effects and open audio device.
+       Floor thump: low pitch, loud. Wall tap: higher pitch, quieter. */
+    buildsfx(sfx_floor, SFX_FRAMES_FLOOR, 110, 14000);
+    buildsfx(sfx_wall,  SFX_FRAMES_WALL,  330,  3500);
+    audio_fd = open("/dev/audio", O_WRONLY);
+    if (audio_fd < 0) printf("bounce: /dev/audio unavailable, running silently\n");
     int frames = 0;
-    int total_frames = 0;
     int fps = 0;
-    uint32 start_us = usec();
-    uint32 last_sec_us = start_us;
+    uint32 last_sec_us = usec();
 
-    int duration = 3;
-    if (argc >= 2) duration = atoi(argv[1]);
-    if (duration <= 0) duration = 3;
-
-    printf("bounce: %dx%d, running for %d seconds\n", fb_w, fb_h, duration);
+    printf("bounce: %dx%d, running forever\n", fb_w, fb_h);
 
     uint32 frame_us = 16667;  /* 1000000 / 60 = 16667 microseconds per frame */
 
-    while (usec() - start_us < (uint32)duration * 1000000) {
+    for (;;) {
         uint32 frame_start = usec();
 
         fb = back ? fb1 : fb0;
@@ -149,21 +195,44 @@ int main(int argc, char **argv)
         fillrect(fb_w - 2, 0, 2, fb_h, WHITE);
 
         /* Ball */
+        int bx = bx_s / 256;
+        int by = by_s / 256;
         circle(bx, by, br, YELLOW);
         circle(bx, by, br - 3, RED);
+        circle(bx, by, br - 10, YELLOW);
+        circle(bx, by, br - 18, RED);
 
         /* FPS counter */
         drawnumber(10, 10, fps, CYAN);
 
-        /* Update ball */
-        bx += dx; by += dy;
-        if (bx - br <= 2 || bx + br >= (int)fb_w - 2) dx = -dx;
-        if (by - br <= 2 || by + br >= (int)fb_h - 2) dy = -dy;
+        /* Update ball: gravity + integration */
+        dy_s += gravity;
+        bx_s += dx_s;
+        by_s += dy_s;
+
+        /* Side walls: reflect horizontally (no energy loss) */
+        if (bx_s / 256 - br <= 2) {
+            bx_s = (br + 2) * 256;
+            dx_s = -dx_s;
+            playsfx(sfx_wall, SFX_FRAMES_WALL);
+        } else if (bx_s / 256 + br >= (int)fb_w - 2) {
+            bx_s = ((int)fb_w - 2 - br) * 256;
+            dx_s = -dx_s;
+            playsfx(sfx_wall, SFX_FRAMES_WALL);
+        }
+
+        /* Floor: perfectly elastic vertical reflection.
+           Reflect the overshoot rather than clamping, so no energy is lost. */
+        int floor_s = ((int)fb_h - 2 - br) * 256;
+        if (by_s >= floor_s) {
+            by_s = 2 * floor_s - by_s;
+            dy_s = -dy_s;
+            playsfx(sfx_floor, SFX_FRAMES_FLOOR);
+        }
 
         fbflip();
         back = !back;
         frames++;
-        total_frames++;
 
         /* Precise 60fps lock: wait until frame_us elapsed since frame_start */
         while (usec() - frame_start < frame_us)
@@ -176,9 +245,4 @@ int main(int argc, char **argv)
             last_sec_us = usec();
         }
     }
-
-    fb = fb0;
-    write(1, "\f", 1);
-    printf("bounce: done (%d fps)\n", fps);
-    return 0;
 }

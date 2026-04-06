@@ -63,6 +63,6 @@ void timer_irq(void)
     /* Poll USB keyboard every tick (10ms) */
     usb_kbd_poll();
 
-    /* Drain audio ring buffer to USB */
-    audio_timer_irq();
+    /* Send paced audio packets */
+    usb_audio_poll();
 }

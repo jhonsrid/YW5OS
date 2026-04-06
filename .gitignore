@@ -6,4 +6,5 @@ user/_*
 mkfs
 tcc/
 tcc_build/
+.DS_Store
 

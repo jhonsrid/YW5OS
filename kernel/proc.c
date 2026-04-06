@@ -177,8 +177,10 @@ void scheduler(void)
             if (!alive) {
                 printf("scheduler: all processes exited\n");
                 for (;;)
-                    ;
+                    __asm__ volatile("wfi");
             }
+            /* Nothing runnable — halt until next interrupt (timer, UART, etc.) */
+            __asm__ volatile("wfi");
         }
     }
 }

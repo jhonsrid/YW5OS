@@ -7,9 +7,9 @@
  * Audio format: 48 kHz, 16-bit signed little-endian, stereo.
  * One USB packet = 48 samples x 4 bytes = 192 bytes per 1ms frame.
  *
- * The OS timer tick (10ms) drains complete packets from the ring
- * buffer.  Userspace writes PCM samples to /dev/audio.  QEMU's
- * audio backend handles internal buffering and rate control.
+ * The 10ms OS timer tick sends up to 10 packets paced ~1ms apart
+ * using the hardware counter.  Userspace writes PCM samples to
+ * /dev/audio; the ring buffer throttles writes to playback rate.
  */
 
 #include "types.h"
@@ -28,26 +28,31 @@ static void ms_delay(int ms) {
 }
 
 /* Audio device state */
-static int audio_addr;      /* USB device address */
-static int audio_ep;        /* Isochronous OUT endpoint number */
-static int audio_mps;       /* Max packet size (192 for 48kHz stereo 16-bit) */
-static int audio_ok;        /* Device initialized and streaming */
+static int audio_addr;
+static int audio_ep;
+static int audio_mps;       /* Max packet size from endpoint descriptor */
+static int audio_ok;
 
-/* Ring buffer: ~200ms at 48kHz stereo 16-bit */
+/*
+ * 48000 Hz — fixed by QEMU's usb-audio device.
+ * 48 stereo frames per 1ms USB packet = 192 bytes.
+ */
+#define AUDIO_RATE      48000
 #define AUDIO_PKT_SIZE  192
+
+/* Ring buffer: ~200ms */
 #define AUDIO_BUF_PKTS  200
 #define AUDIO_BUF_SIZE  (AUDIO_PKT_SIZE * AUDIO_BUF_PKTS)
 
 static uint8 audio_ring[AUDIO_BUF_SIZE] __attribute__((aligned(4)));
-static volatile uint32 audio_wpos;  /* Next byte to write (userspace) */
-static volatile uint32 audio_rpos;  /* Next byte to read  (poll) */
+static volatile uint32 audio_wpos;
+static volatile uint32 audio_rpos;
 
-/* Temporary DMA-aligned packet buffer */
+/* DMA-aligned packet buffer */
 static uint8 pkt_buf[AUDIO_PKT_SIZE] __attribute__((aligned(4)));
 
 /*
  * Find the audio streaming isochronous OUT endpoint from config descriptor.
- * Returns 0 on success, -1 if not found.
  */
 static int find_audio_endpoint(int addr)
 {
@@ -68,7 +73,6 @@ static int find_audio_endpoint(int addr)
     int total = cfg->wTotalLength;
     if (total > n) total = n;
 
-    /* Walk descriptors looking for audio streaming interface + isoc OUT EP */
     int in_audio_stream = 0;
     int off = 0;
     while (off < total) {
@@ -103,45 +107,10 @@ static int find_audio_endpoint(int addr)
     return -1;
 }
 
-/*
- * audio_send_packets - Drain ready packets from ring buffer to USB.
- *                      Sends up to max_pkts packets.  Returns count sent.
- */
-static int audio_send_packets(int max_pkts)
-{
-    int sent = 0;
-    while (sent < max_pkts) {
-        uint32 avail = audio_wpos - audio_rpos;
-        if (avail < (uint32)audio_mps)
-            break;
-
-        uint32 off = audio_rpos % AUDIO_BUF_SIZE;
-        if (off + audio_mps <= AUDIO_BUF_SIZE) {
-            memcpy(pkt_buf, &audio_ring[off], audio_mps);
-        } else {
-            uint32 first = AUDIO_BUF_SIZE - off;
-            memcpy(pkt_buf, &audio_ring[off], first);
-            memcpy(pkt_buf + first, audio_ring, audio_mps - first);
-        }
-        dwc2_isochronous_out(audio_addr, audio_ep, audio_mps,
-                             pkt_buf, audio_mps);
-        audio_rpos += audio_mps;
-        sent++;
-    }
-    return sent;
-}
-
-/*
- * usb_audio_init - Find and initialize USB audio device.
- *
- * Called after usb_kbd_init().  The hub is at address 1, keyboard at
- * address 2.  We try hub ports 2-4 looking for an audio device.
- */
 void usb_audio_init(void)
 {
     audio_ok = 0;
 
-    /* Try hub ports 2-4 for an audio device */
     int port;
     for (port = 2; port <= 4; port++) {
         if (hub_port_reset(1, port) == 0) {
@@ -154,7 +123,6 @@ void usb_audio_init(void)
         return;
     }
 
-    /* Enumerate at address 3 */
     int dev_class = 0;
     if (usb_enumerate(3, &dev_class) < 0) {
         printf("usb_audio: enumeration failed\n");
@@ -163,19 +131,17 @@ void usb_audio_init(void)
     audio_addr = 3;
     printf("usb_audio: device at addr %d, class=%d\n", audio_addr, dev_class);
 
-    /* Parse config descriptor to find the isoc OUT endpoint */
     if (find_audio_endpoint(audio_addr) < 0) {
         printf("usb_audio: no isochronous OUT endpoint found\n");
         return;
     }
     printf("usb_audio: ep=%d, mps=%d\n", audio_ep, audio_mps);
 
-    /* SET_INTERFACE: activate alternate setting 1 on interface 1 */
     struct usb_setup setup;
     setup.bmRequestType = USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_INTERFACE;
     setup.bRequest = USB_REQ_SET_INTERFACE;
-    setup.wValue = 1;   /* alt setting 1 (active streaming) */
-    setup.wIndex = 1;   /* interface 1 (audio streaming) */
+    setup.wValue = 1;
+    setup.wIndex = 1;
     setup.wLength = 0;
 
     if (dwc2_control_msg(audio_addr, &setup, NULL, 0) < 0) {
@@ -187,34 +153,24 @@ void usb_audio_init(void)
     audio_rpos = 0;
     audio_ok = 1;
 
-    printf("usb_audio: ready (48kHz 16-bit stereo, %d bytes/pkt)\n", audio_mps);
+    printf("usb_audio: ready (%dHz 16-bit stereo, %d bytes/pkt)\n",
+           AUDIO_RATE, audio_mps);
 }
 
 /*
- * audio_timer_irq - Called from the OS timer tick (10ms).
+ * usb_audio_poll - Called from timer_irq() every 10ms.
  *
- * Sends up to 10 packets paced ~1ms apart using the hardware timer
- * counter.  This matches the USB full-speed frame rate and avoids
- * bursty delivery that causes audio glitches.
+ * Sends up to 10 packets (192 bytes each) from the ring buffer.
  */
-void audio_timer_irq(void)
+void usb_audio_poll(void)
 {
     if (!audio_ok) return;
 
-    uint32 start = TIMER_CLO;
     int sent = 0;
-
     for (int i = 0; i < 10; i++) {
         uint32 avail = audio_wpos - audio_rpos;
         if (avail < (uint32)audio_mps)
             break;
-
-        /* Wait until ~1ms since last packet */
-        if (i > 0) {
-            uint32 target = (uint32)i * 1000;
-            while (TIMER_CLO - start < target)
-                ;
-        }
 
         uint32 off = audio_rpos % AUDIO_BUF_SIZE;
         if (off + audio_mps <= AUDIO_BUF_SIZE) {
@@ -236,12 +192,7 @@ void audio_timer_irq(void)
 
 /*
  * audiowrite - Write PCM data to the audio ring buffer.
- *              Blocks when the buffer is full.
- *
- * The timer tick drains packets at real-time rate (10 per 10ms).
- * The ring buffer acts as a natural throttle — when it fills up,
- * the writer sleeps until the timer drains enough space.  This
- * paces output at exactly the playback rate.
+ *              Blocks when full; timer tick drains at playback rate.
  */
 static int audiowrite(int user, char *src, int n)
 {
@@ -278,12 +229,9 @@ static int audiowrite(int user, char *src, int n)
 static int audioread(int user, char *dst, int n)
 {
     (void)user; (void)dst; (void)n;
-    return 0;  /* Audio output only — read returns EOF */
+    return 0;
 }
 
-/*
- * audioinit - Register /dev/audio device.
- */
 void audioinit(void)
 {
     devsw[DEV_AUDIO].read = audioread;

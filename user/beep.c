@@ -10,11 +10,11 @@
 
 #include "ulib.h"
 
-/* Audio format: 48kHz, 16-bit stereo (matches USB audio device) */
 #define SAMPLE_RATE 48000
 #define CHANNELS    2
-#define PKT_SAMPLES 48    /* samples per 1ms USB packet */
-#define PKT_SIZE    (PKT_SAMPLES * CHANNELS * 2)  /* 192 bytes */
+#define FRAME_SIZE  (CHANNELS * 2)  /* 4 bytes per stereo frame */
+#define BUF_FRAMES  480             /* 10ms worth of frames */
+#define BUF_SIZE    (BUF_FRAMES * FRAME_SIZE)
 
 int main(int argc, char **argv)
 {
@@ -34,23 +34,26 @@ int main(int argc, char **argv)
 
     printf("beep: %d Hz for %d ms\n", freq, duration_ms);
 
-    /* Total packets to send */
-    int total_pkts = (duration_ms * SAMPLE_RATE) / (PKT_SAMPLES * 1000);
+    int total_frames = (SAMPLE_RATE * duration_ms) / 1000;
     int half_period = SAMPLE_RATE / (2 * freq);
     if (half_period < 1) half_period = 1;
 
-    short buf[PKT_SAMPLES * CHANNELS];
+    short buf[BUF_FRAMES * CHANNELS];
     int sample_idx = 0;
+    int frames_sent = 0;
 
-    for (int p = 0; p < total_pkts; p++) {
-        for (int i = 0; i < PKT_SAMPLES; i++) {
-            /* Square wave: alternate between +amplitude and -amplitude */
+    while (frames_sent < total_frames) {
+        int chunk = total_frames - frames_sent;
+        if (chunk > BUF_FRAMES) chunk = BUF_FRAMES;
+
+        for (int i = 0; i < chunk; i++) {
             short val = ((sample_idx / half_period) & 1) ? 8000 : -8000;
-            buf[i * CHANNELS]     = val;  /* left */
-            buf[i * CHANNELS + 1] = val;  /* right */
+            buf[i * CHANNELS]     = val;
+            buf[i * CHANNELS + 1] = val;
             sample_idx++;
         }
-        write(fd, (char *)buf, PKT_SIZE);
+        write(fd, (char *)buf, chunk * FRAME_SIZE);
+        frames_sent += chunk;
     }
 
     close(fd);

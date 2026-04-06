@@ -216,4 +216,4 @@ void usb_kbd_poll(void);
 
 /* USB audio functions */
 void usb_audio_init(void);
-void audio_timer_irq(void);
+void usb_audio_poll(void);

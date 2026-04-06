@@ -30,7 +30,7 @@ USER_COMMON = user/entry.o user/usys.o user/ulib.o user/stdio.o user/setjmp.o
 USER_PROGS = user/_init user/_sh user/_echo user/_cat user/_ls \
              user/_mkdir user/_rm user/_wc user/_memtest user/_gfxtest \
              user/_runtests user/_pwd user/_sleep user/_chmod user/_more user/_date user/_clear \
-             user/_bounce user/_beep user/_tcc
+             user/_bounce user/_beep user/_play user/_tcc
 all: kernel.elf fs.img
 
 # --- Host tools ---
@@ -120,7 +120,7 @@ QFLAGS = -machine raspi0 -serial null -serial stdio -monitor none -display none 
 
 run: kernel.elf fs.img
 	$(QEMU) -machine raspi0 -serial null -serial stdio -drive file=fs.img,format=raw,if=sd \
-	    -device usb-kbd -device usb-audio,audiodev=snd -audiodev coreaudio,id=snd,out.buffer-count=4 -kernel $<
+	    -device usb-kbd -device usb-audio,audiodev=snd -audiodev coreaudio,id=snd -kernel $<
 
 test: kernel.elf fs.img
 	./tests/runtests.sh
@@ -135,7 +135,7 @@ clean:
 	rm -f user/_mkdir user/_rm user/_wc user/_gfxtest
 	rm -f user/_pwd user/_sleep user/_chmod user/_more user/_date user/_clear
 	rm -f user/_memtest user/_runtests tests/*.o
-	rm -f user/_bounce user/_beep
+	rm -f user/_bounce user/_beep user/_play
 	@echo "(user/_tcc preserved — rebuild with ./build-tcc.sh)"
 
 .PHONY: all run test debug clean

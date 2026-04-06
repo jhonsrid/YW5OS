@@ -311,18 +311,29 @@ static int emmc_write_block(uint32 sector, const void *buf)
 /*
  * emmc_rw - Read or write a buffer cache block.
  *           Called from bio.c (bread/bwrite).
- *           Falls back to ramdisk if SD init failed.
+ *
+ * Each filesystem block is BSIZE bytes.  The SD card uses 512-byte
+ * sectors, so one block requires BSIZE/512 consecutive sector I/Os.
  */
+#define SECTORS_PER_BLOCK (BSIZE / 512)
+
 void emmc_rw(struct buf *b, int write)
 {
     if (!sd_ok)
         panic("emmc: no SD card (use -sd fs.img)");
 
-    if (write) {
-        if (emmc_write_block(b->blockno, b->data) < 0)
-            panic("emmc: write failed block %u", b->blockno);
-    } else {
-        if (emmc_read_block(b->blockno, b->data) < 0)
-            panic("emmc: read failed block %u", b->blockno);
+    uint32 base_sector = b->blockno * SECTORS_PER_BLOCK;
+
+    for (int i = 0; i < SECTORS_PER_BLOCK; i++) {
+        uint8 *p = b->data + i * 512;
+        if (write) {
+            if (emmc_write_block(base_sector + i, p) < 0)
+                panic("emmc: write failed block %u sector %u",
+                      b->blockno, base_sector + i);
+        } else {
+            if (emmc_read_block(base_sector + i, p) < 0)
+                panic("emmc: read failed block %u sector %u",
+                      b->blockno, base_sector + i);
+        }
     }
 }

@@ -18,7 +18,7 @@ typedef uint32_t uint32;
 #include "types.h"
 #endif
 
-#define BSIZE       512     /* Block size */
+#define BSIZE       4096     /* Block size */
 #define NDIRECT     11      /* Direct blocks per inode */
 #define NINDIRECT   (BSIZE / sizeof(uint32))  /* 128 */
 #define NDINDIRECT  (NINDIRECT * NINDIRECT)   /* 16384 */
