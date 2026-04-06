@@ -1,31 +1,34 @@
-/* yw5os linker script for Raspberry Pi Zero */
-/* GPU bootloader loads kernel to 0x8000 */
+/* yw5os linker script for i386 - higher-half kernel */
+/* Loaded at physical 0x00100000, executes at virtual 0xC0100000. */
 
 ENTRY(_start)
+OUTPUT_FORMAT(elf32-i386)
+OUTPUT_ARCH(i386)
+
+KERNBASE = 0xC0000000;
 
 SECTIONS
 {
-    . = 0x8000;
+    . = KERNBASE + 0x00100000;
 
-    .text : {
+    .text : AT(ADDR(.text) - KERNBASE) {
+        KEEP(*(.multiboot))
         KEEP(*(.text.boot))
         *(.text .text.*)
     }
 
-    .rodata : {
+    .rodata : AT(ADDR(.rodata) - KERNBASE) {
         *(.rodata .rodata.*)
     }
 
     . = ALIGN(4096);
-
-    .data : {
+    .data : AT(ADDR(.data) - KERNBASE) {
         *(.data .data.*)
     }
 
     . = ALIGN(4096);
-
     __bss_start = .;
-    .bss : {
+    .bss : AT(ADDR(.bss) - KERNBASE) {
         *(.bss .bss.*)
         *(COMMON)
     }
@@ -34,3 +37,7 @@ SECTIONS
     . = ALIGN(4096);
     __end = .;
 }
+
+/* The multiboot loader jumps to e_entry in protected mode with paging
+ * off, so the entry symbol must be a *physical* address. */
+_start = entry - KERNBASE;

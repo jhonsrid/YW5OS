@@ -11,8 +11,8 @@ static uint32 fb_w, fb_h, fb_pitch;
 static uint32 *fb0, *fb1;
 static int back;
 
-/* Microsecond timer (BCM2835 system timer CLO register) */
-static uint32 usec(void) { return *(volatile uint32 *)0x20003004; }
+/* Approximate microsecond timer (10 ms granularity from uptime). */
+static uint32 usec(void) { return (uint32)uptime() * 10000; }
 
 static void putpixel(int x, int y, uint32 color)
 {

@@ -803,16 +803,21 @@ void *localtime(const long *t)
     return &_tm_buf;
 }
 
-/* ---- Soft-float stubs (TCC needs these but we don't use FP) ---- */
+/* ---- Soft-float stubs (TCC needs these but we don't use FP) ----
+ *
+ * On i386 with -mno-80387 we have no FPU and no compiler-rt soft-float.
+ * Return zero unconditionally — yw5os user programs don't actually use
+ * any floating point. The symbols just need to exist for header parity.
+ */
 
 double ldexp(double x, int exp) { (void)x; (void)exp; return 0.0; }
-double strtod(const char *s, char **endp) {
-    /* Very minimal: parse integer part only */
-    long v = strtol(s, endp, 10);
-    return (double)v;
+double strtod(const char *s, char **endp)
+{
+    (void)strtol(s, endp, 10);
+    return 0.0;
 }
-long double strtold(const char *s, char **endp) { return (long double)strtod(s, endp); }
-float strtof(const char *s, char **endp) { return (float)strtod(s, endp); }
+double strtold(const char *s, char **endp) { return strtod(s, endp); }
+double strtof(const char *s, char **endp)  { return strtod(s, endp); }
 
 /* ---- String tokenizing ---- */
 

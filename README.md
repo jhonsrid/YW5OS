@@ -1,26 +1,27 @@
 # yw5os
 
-yw5os is a simple operating system targeted at the Raspberry Pi Zero QEMU (since it also uses the QEMU RTC) etc.
+yw5os is a simple operating system. The `main` branch targets the Raspberry Pi Zero (BCM2835 / ARM1176) under QEMU; the `i386` branch is a from-scratch port to a generic 32-bit x86 PC under `qemu-system-i386 -machine pc`.
 
-# Features
+# Features (i386 branch)
 
+- Multiboot1 boot, higher-half kernel at `0xC0000000`, 4 KiB pages with 4 MiB PSE for the kernel map
 - Preemptive multitasking with round-robin scheduler
-- Virtual memory (ARMv6 MMU with two-level page tables)
-- Unix process model: fork, exec, wait, exit, kill
-- ELF32 binary loader (with flat binary fallback)
-- Persistent filesystem on SD card (BCM2835 EMMC driver, 128 MB, 4 KB blocks, rwx permissions, survives reboot)
+- Unix process model: fork, exec, wait, exit, kill, sleep/wakeup, signals
+- ELF32 binary loader with multi-segment support
+- Persistent filesystem on an ATA PIO disk (xv6-style log/inodes/dirs, 128 MB image, 4 KiB blocks, rwx permissions, survives reboot)
 - Pipes and I/O redirection (`|`, `>`, `>>`, `<`)
-- USB HID keyboard (DWC2 host controller driver, HID boot protocol, `make run`)
-- USB audio output (USB Audio Class 1.0, 48kHz 16-bit stereo via `/dev/audio`)
-- Device nodes: `/dev/console` (UART), `/dev/null`, `/dev/zero`, `/dev/audio`
+- PS/2 keyboard (i8042 IRQ1) and 16550 UART (COM1, IRQ4) input — interactive over `make run`
+- Sound Blaster 16 audio (ISA, IRQ5, 16-bit DMA channel 5, auto-init double buffering, 48 kHz 16-bit stereo via `/dev/audio`)
+- 640×480×32 framebuffer via Bochs Graphics Adapter (`-vga std`), hardware page flipping using virtual-height + Y-offset
+- Device nodes: `/dev/console`, `/dev/null`, `/dev/zero`, `/dev/audio`
 - Real-time clock: build timestamp in `/etc/epoch`, `date` command, `time()`/`localtime()` support
 - Interactive console with line editing (IRQ-driven UART input, Ctrl-C/Ctrl-U/Ctrl-D)
-- 640x480 framebuffer console (BCM2835 mailbox GPU interface, zap-vga16 font)
-- User-space graphics via framebuffer mmap with page flipping for smooth animation
+- User-space graphics via framebuffer mmap with hardware page flipping for smooth animation
 - Signal handling: `signal()`, `kill()`, Ctrl-C sends SIGINT, custom handlers with `sigreturn()`
 - Shell with command execution, pipes, redirection, `cd`, `export`, `env`, command history (Up/Down arrows)
-- User programs: echo, cat, ls, mkdir, rm, wc, pwd, sleep, beep, play, memtest, gfxtest, runtests
-- Automated tests (`make test`)
+- User programs: echo, cat, ls, mkdir, rm, wc, pwd, sleep, beep, play, gfxtest, bounce, memtest, runtests, **tcc**
+- Self-hosting C compiler (TCC 0.9.27 cross-compiled to i386)
+- Automated tests (`make test` or `runtests` from inside the OS — 126 tests)
 
 ## User-Space C Library
 
@@ -44,52 +45,42 @@ Basic (very incomplete) libc for writing user programs:
 | **Time** | `time`, `clock`, `uptime` |
 | **Other** | `abort`, `errno` |
 
-# Prerequisites
+# Prerequisites (i386 branch)
 
-## ARM Cross-Compiler (GCC)
+## Toolchain
 
-macOS (Homebrew):
+clang + lld + LLVM binutils. macOS clang already targets `i386-elf` out
+of the box, so the only extras you need are `lld` and `llvm@21` (for
+`llvm-ar`/`llvm-objcopy`):
+
 ```bash
-brew install arm-none-eabi-gcc
+brew install lld llvm@21 qemu
 ```
 
-Ubuntu/Debian:
-```bash
-sudo apt-get install gcc-arm-none-eabi binutils-arm-none-eabi
-```
-
-Arch Linux:
-```bash
-sudo pacman -S arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib
-```
+No cross-gcc required.
 
 ## QEMU
 
-macOS (Homebrew):
 ```bash
 brew install qemu
-```
-
-Ubuntu/Debian:
-```bash
-sudo apt-get install qemu-system-arm
-```
-
-Arch Linux:
-```bash
-sudo pacman -S qemu-system-arm
 ```
 
 # Building and Running
 
 ```bash
 make          # Build kernel, user programs, and filesystem image
-make run      # Boot with framebuffer + USB keyboard + USB audio
-make test     # Build, boot and run automated tests
-make clean    # Remove all build artifacts
+make run      # Boot under qemu-system-i386 with stdio serial + std VGA + SB16
+make test     # Build, boot, and run automated tests
+make clean    # Remove all build artifacts (preserves user/_tcc)
 ```
 
-`make run` opens a graphical window (640x480) with a framebuffer console, USB keyboard, and USB audio output (routed to host speakers via CoreAudio). Type directly into the display. UART serial input continues to work simultaneously in the terminal. The filesystem is stored in `fs.img` which is passed to QEMU as an SD card.
+`make run` boots the kernel under `qemu-system-i386 -machine pc`, with:
+- An IDE disk hosting `fs.img`
+- A 640×480×32 std-VGA display window for `gfxtest`/`bounce`
+- An SB16 sound card for `beep`/`play`, routed to host speakers via CoreAudio
+- COM1 muxed to your stdio terminal — the OS prompt comes up there
+
+PS/2 keyboard input goes to the QEMU window; UART input goes to the controlling terminal. Both feed into the same kernel console queue.
 
 # Framebuffer Graphics
 
@@ -158,17 +149,14 @@ Shell scripts (`.sh` files) are supported: `sh script.sh` or just `script.sh` if
 
 # Cross-Compiling TCC (Tiny C Compiler)
 
-yw5os includes the infrastructure to cross-compile [TCC](https://repo.or.cz/tinycc.git) mirror for UK: [TCC](https://github.com/TinyCC/tinycc) so it runs natively on yw5os.
+yw5os includes the infrastructure to cross-compile [TCC](https://github.com/TinyCC/tinycc) so it runs natively on yw5os/i386.
 
 ## Prerequisites
 
-Clone TCC source:
-```bash
-git clone https://repo.or.cz/tinycc.git tcc
-```
-or if in UK:
+Clone TCC source and check out a known-good tag:
 ```bash
 git clone https://github.com/TinyCC/tinycc.git tcc
+git -C tcc checkout release_0_9_27
 ```
 
 ## POSIX Sysroot
@@ -182,11 +170,13 @@ yw5os provides POSIX-compatible headers in `sysroot/include/` that map standard 
 ```
 
 This script:
-1. Builds the yw5os user library as `user/libyw5os.a`
-2. Cross-compiles TCC's source files for ARM using the sysroot headers
-3. Links the result as an ELF binary at `user/_tcc`
+1. Patches TCC's source for yw5os (config.h, semlock disable, ELF start address, dlopen stubs, tccrun/tcctools removal)
+2. Cross-compiles TCC with clang `--target=i386-elf -m32` against `sysroot/include/`
+3. Builds 64-bit soft-division helpers (`__udivdi3` etc.) since compiler-rt isn't available for i386-elf
+4. Builds the on-target runtime (`crt1.o`, `libc.a`, `libtcc1.a`, `crti.o`, `crtn.o`) from the i386 user library
+5. Links the result as an ELF binary at `user/_tcc`
 
-To include TCC in the filesystem, add `user/_tcc` to `USER_PROGS` in the Makefile and rebuild.
+`user/_tcc` is already in `USER_PROGS`, so once it exists `make` picks it up automatically.
 
 ```
 $ echo int write(int,const void*,int); > hello.c
@@ -216,11 +206,12 @@ The filesystem contains everything TCC needs at boot:
 - `/include/` — Standard C headers (stdio.h, stdlib.h, string.h, etc.)
 - `/include/sys/` — System headers (stat.h, types.h, mman.h, etc.)
 
-### TCC patches applied
+### TCC patches applied (i386)
 
 - `tcc.h`: removed `malloc`/`free`/`realloc`/`strdup` trap macros (caused infinite recursion with our libc)
-- `arm-link.c`: changed `ELF_START_ADDR` from `0x8000` to `0x80000000` (our user virtual address base)
-- `config.h`: configured paths for `/lib` and `/include`
+- `i386-link.c`: changed `ELF_START_ADDR` from `0x08048000` to `0x00400000` (our user virtual address base)
+- `config.h`: target i386, paths for `/lib` and `/include`, `CONFIG_TCC_SEMLOCK=0` (no pthread/sem)
+- `tccstubs.c` (new): replaces `tccrun.c` and `tcctools.c` (we don't need `-run` or `-ar` modes), and provides stubs for `dlopen`/`dlsym`/`dlerror`/`dlclose`/`gen_makedeps`/`tcc_set_num_callers`
 
 # Project Structure
 
@@ -250,10 +241,26 @@ yw5os/
   Makefile
 ```
 
-# Architecture
+# Architecture (i386)
 
-The kernel boots at 0x8000 (loaded by the GPU bootloader), sets up the ARM1176JZF-S MMU with identity-mapped kernel sections, and runs user programs as ELF binaries at their specified virtual addresses. The BCM2835 Mini UART provides serial I/O, and the GPU mailbox interface provides the framebuffer.
+The kernel is loaded by QEMU's Multiboot1 loader at physical 0x00100000, then immediately enables paging with a small bootstrap PD (4 MiB PSE pages — identity + high half), jumps to 0xC0100000 in the higher half, and rebuilds a real `kpgdir` covering the first 32 MiB of RAM. User processes run as ring-3 ELF binaries at virtual base `0x00400000`.
+
+| Subsystem | Implementation |
+|---|---|
+| Boot | Multiboot1, custom higher-half linker script |
+| Memory | 4 KiB PT, 4 MiB PSE for kernel map, KERNBASE=0xC0000000, PHYSTOP=32 MiB |
+| Tasks | TSS-based ring-3 transitions, cdecl swtch.S, IRQ gate cleared IF |
+| Interrupts | i8259 PIC remapped to 0x20–0x2F, i8253 PIT @ 100 Hz, alltraps in vectors.S |
+| Console in | i8042 PS/2 (IRQ1) + 16550 UART COM1 (IRQ4) |
+| Console out | 16550 UART COM1 (polled) |
+| Disk | ATA PIO primary master |
+| Audio | Sound Blaster 16 (DSP 4.x) on ISA, 16-bit DMA ch5, IRQ5 |
+| Video | Bochs Graphics Adapter via IO 0x1CE/0x1CF, LFB located via PCI BAR0 of std-VGA (vendor 0x1234 device 0x1111), 640×480×32 with virtual height 960 for hw page flipping |
+| FS | xv6-style log + bitmap + inodes + dirs, 4 KiB blocks, 1024 inodes |
 
 ```
-qemu-system-arm -machine raspi0 -serial null -serial stdio -kernel kernel.elf
+qemu-system-i386 -machine pc -vga std -serial stdio -no-reboot \
+    -drive file=fs.img,format=raw,if=ide,index=0,media=disk \
+    -device sb16,audiodev=snd -audiodev coreaudio,id=snd \
+    -kernel kernel.elf
 ```

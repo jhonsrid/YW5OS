@@ -1,13 +1,12 @@
 /*
- * spinlock.c - Spinlock implementation for single-core ARM
+ * spinlock.c - Spinlock for UP i386
  *
- * On the single-core RPi Zero, "spinlocks" simply disable/enable interrupts.
- * This prevents preemption while the lock is held.
+ * Single CPU, no SMP. acquire/release just disable/enable IRQs.
  */
 
 #include "types.h"
 #include "spinlock.h"
-#include "arm.h"
+#include "x86.h"
 #include "printf.h"
 
 void spinlock_init(struct spinlock *lk, const char *name)
@@ -18,7 +17,7 @@ void spinlock_init(struct spinlock *lk, const char *name)
 
 void acquire(struct spinlock *lk)
 {
-    disable_irq();
+    cli();
     if (lk->locked)
         panic("acquire: %s already locked", lk->name);
     lk->locked = 1;
@@ -29,7 +28,7 @@ void release(struct spinlock *lk)
     if (!lk->locked)
         panic("release: %s not locked", lk->name);
     lk->locked = 0;
-    enable_irq();
+    sti();
 }
 
 int holding(struct spinlock *lk)

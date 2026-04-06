@@ -16,7 +16,7 @@
 #include "proc.h"
 #include "printf.h"
 #include "string.h"
-#include "arm.h"
+#include "x86.h"
 
 struct superblock sb;
 

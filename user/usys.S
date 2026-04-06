@@ -1,56 +1,69 @@
 /*
- * usys.S - User-space syscall stubs
+ * usys.S - i386 syscall stubs for yw5os
  *
- * ARM calling convention: args in r0-r3, syscall number in r7.
- * r7 is callee-saved, so we must save/restore it around the SWI.
+ * cdecl wrapper -> int $0x80 with eax=num, ebx/ecx/edx/esi/edi=args.
+ * The kernel reads args from those registers (see kernel/syscall.c).
+ *
+ * exit doesn't return, all others restore the saved callee-saved regs.
  */
 
-.macro SYSCALL name, num
-.globl \name
-\name:
-    push    {r7, lr}
-    mov     r7, #\num
-    swi     #0
-    pop     {r7, pc}
-.endm
+#define SYSCALL5(name, num)                       \
+.globl name;                                      \
+name:                                             \
+    pushl   %ebx;                                 \
+    pushl   %esi;                                 \
+    pushl   %edi;                                 \
+    movl    $num, %eax;                           \
+    movl    16(%esp), %ebx;                       \
+    movl    20(%esp), %ecx;                       \
+    movl    24(%esp), %edx;                       \
+    movl    28(%esp), %esi;                       \
+    movl    32(%esp), %edi;                       \
+    int     $0x80;                                \
+    popl    %edi;                                 \
+    popl    %esi;                                 \
+    popl    %ebx;                                 \
+    ret
 
-SYSCALL write,   4
-SYSCALL read,    5
-SYSCALL fork,    2
-SYSCALL exec,    7
-SYSCALL wait,    3
-SYSCALL wait2,   31
-SYSCALL pipe,    22
-SYSCALL dup,     10
-SYSCALL open,    15
-SYSCALL close,   21
-SYSCALL mknod,   17
-SYSCALL mkdir,   20
-SYSCALL chdir,   9
-SYSCALL getpid,  11
-SYSCALL fstat,   8
-SYSCALL unlink,  18
-SYSCALL link,    19
-SYSCALL kill,    6
-SYSCALL sbrk,    12
-SYSCALL fbmap,   23
-SYSCALL fbinfo,  24
-SYSCALL lseek,   25
-SYSCALL stat,    26
-SYSCALL uptime,  27
-SYSCALL getcwd,  28
-SYSCALL chmod,   32
-SYSCALL readraw,  33
-SYSCALL dup2,     36
-SYSCALL fbflip,   37
-SYSCALL setclock, 34
-SYSCALL gettime,  35
-SYSCALL signal,  29
-SYSCALL sigreturn, 30
+.text
 
-/* exit doesn't return, no need to restore r7 */
+SYSCALL5(write,    4)
+SYSCALL5(read,     5)
+SYSCALL5(fork,     2)
+SYSCALL5(exec,     7)
+SYSCALL5(wait,     3)
+SYSCALL5(wait2,    31)
+SYSCALL5(pipe,     22)
+SYSCALL5(dup,      10)
+SYSCALL5(open,     15)
+SYSCALL5(close,    21)
+SYSCALL5(mknod,    17)
+SYSCALL5(mkdir,    20)
+SYSCALL5(chdir,    9)
+SYSCALL5(getpid,   11)
+SYSCALL5(fstat,    8)
+SYSCALL5(unlink,   18)
+SYSCALL5(link,     19)
+SYSCALL5(kill,     6)
+SYSCALL5(sbrk,     12)
+SYSCALL5(fbmap,    23)
+SYSCALL5(fbinfo,   24)
+SYSCALL5(lseek,    25)
+SYSCALL5(stat,     26)
+SYSCALL5(uptime,   27)
+SYSCALL5(getcwd,   28)
+SYSCALL5(chmod,    32)
+SYSCALL5(readraw,  33)
+SYSCALL5(dup2,     36)
+SYSCALL5(fbflip,   37)
+SYSCALL5(setclock, 34)
+SYSCALL5(gettime,  35)
+SYSCALL5(signal,   29)
+SYSCALL5(sigreturn,30)
+
 .globl exit
 exit:
-    mov     r7, #1
-    swi     #0
-1:  b       1b
+    movl    4(%esp), %ebx       /* status */
+    movl    $1, %eax            /* SYS_exit */
+    int     $0x80
+1:  jmp     1b

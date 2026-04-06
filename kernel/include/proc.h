@@ -1,27 +1,27 @@
 #pragma once
 
 #include "types.h"
-#include "kalloc.h"
+#include "vm.h"
 #include "trap.h"
 #include "file.h"
 
 struct inode;
 
-#define NPROC       16
-#define KSTACKSIZE  PAGE_SIZE
+#define NPROC      16
+#define KSTACKSIZE 4096
 
-/* User virtual address space starts at 2GB */
-#define USER_BASE   0x80000000
+/* User virtual address space base — must match user/user.ld */
+#define USER_BASE  0x00400000u
 
 enum procstate { UNUSED, EMBRYO, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
 
 /* Signal numbers */
-#define NSIG       16
-#define SIGHUP      1
-#define SIGINT      2
-#define SIGQUIT     3
-#define SIGKILL     9
-#define SIGTERM    15
+#define NSIG     16
+#define SIGHUP    1
+#define SIGINT    2
+#define SIGQUIT   3
+#define SIGKILL   9
+#define SIGTERM  15
 
 #define SIG_DFL ((void (*)(int))0)
 #define SIG_IGN ((void (*)(int))1)
@@ -29,75 +29,61 @@ enum procstate { UNUSED, EMBRYO, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
 typedef void (*sighandler_t)(int);
 
 /*
- * Saved registers for context switch (swtch.S).
- * Layout: {r4-r11, lr} pushed/popped by swtch().
- * The context pointer is the saved sp value.
+ * Saved kernel context for swtch.S (i386 cdecl).
+ *
+ * swtch() pushes %ebp/%ebx/%esi/%edi and stores %esp into the *old slot.
+ * The struct describes the layout at the bottom of the new stack: those
+ * popped fields plus the return address that `ret` jumps to.
  */
 struct context {
-    uint32 r4;
-    uint32 r5;
-    uint32 r6;
-    uint32 r7;
-    uint32 r8;
-    uint32 r9;
-    uint32 r10;
-    uint32 r11;
-    uint32 lr;
+    uint32 edi;
+    uint32 esi;
+    uint32 ebx;
+    uint32 ebp;
+    uint32 eip;
 };
 
 struct proc {
-    enum procstate state;
-    int pid;
-    void *kstack;               /* Bottom of kernel stack page */
-    struct context *context;    /* Saved context (sp after swtch) */
-    struct trapframe *tf;       /* Trapframe on kernel stack */
-    uint32 *pagetable;          /* L1 page table */
-    uint32 sz;                  /* Size of user memory in bytes */
-    struct proc *parent;        /* Parent process */
-    void *chan;                 /* Sleep channel */
-    int killed;
-    int xstate;                 /* Exit status */
-    uint32 pending_sig;         /* Pending signal bitmask */
-    sighandler_t sig_handlers[NSIG]; /* Signal handlers (user addresses) */
-    struct trapframe saved_tf;  /* Saved trapframe during signal delivery */
-    int in_signal;              /* Currently handling a signal */
-    struct file *ofile[NOFILE]; /* Open files */
-    struct inode *cwd;          /* Current working directory */
+    enum procstate    state;
+    int               pid;
+    char             *kstack;        /* bottom of kernel stack page  */
+    pde_t            *pgdir;         /* user page directory          */
+    struct context   *context;       /* saved kernel context (esp)   */
+    struct trapframe *tf;            /* trapframe on the kstack      */
+    uint32            sz;            /* size of user memory in bytes */
+    struct proc      *parent;
+    void             *chan;          /* sleep channel                */
+    int               killed;
+    int               xstate;        /* exit status                  */
+    uint32            pending_sig;
+    sighandler_t      sig_handlers[NSIG];
+    struct trapframe  saved_tf;      /* during signal delivery       */
+    int               in_signal;
+    struct file      *ofile[NOFILE];
+    struct inode     *cwd;
 };
 
-/* Defined in swtch.S */
-extern void swtch(struct context **old, struct context *new_ctx);
-
-/* Defined in vectors.S */
-extern void forkret(void);
-extern void usertrapret(void);
-
-/* Process functions */
-void        proc_init(void);
-struct proc *allocproc(void);
-void        userinit(void);
-void        scheduler(void) __attribute__((noreturn));
-void        sched(void);
-void        yield(void);
-void        irq_yield(void);
-int         growproc(int n);
-
-/* Process lifecycle (Phase 6) */
-int         fork(void);
-void        exit(int status) __attribute__((noreturn));
-int         wait(void);
-int         wait2(int *status);
-int         kill(int pid);
-
-/* Blocking primitives */
-void        sleep(void *chan);
-void        wakeup(void *chan);
-
-/* Signal functions */
-int         sendsig(int pid, int sig);
-sighandler_t proc_signal(int sig, sighandler_t handler);
-void        check_signals(void);
-void        sigreturn(void);
-
-/* Currently running process */
 extern struct proc *curproc;
+
+void  proc_init(void);
+void  userinit(void);
+void  scheduler(void) __attribute__((noreturn));
+void  sched(void);
+void  yield(void);
+int   growproc(int n);
+
+int   fork(void);
+void  exit(int status) __attribute__((noreturn));
+int   wait(void);
+int   wait2(int *status);
+
+void  sleep(void *chan);
+void  wakeup(void *chan);
+
+int   sendsig(int pid, int sig);
+sighandler_t proc_signal(int sig, sighandler_t handler);
+void  check_signals(void);
+void  sigreturn(void);
+
+extern void swtch(struct context **old, struct context *newc);
+extern void trapret(void);           /* in vectors.S */

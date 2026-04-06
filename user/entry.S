@@ -1,23 +1,40 @@
 /*
- * entry.S - User program entry point
+ * entry.S - i386 user-program entry point
  *
- * Called with r0=argc, r1=argv (set up by exec).
- * After main returns, exit with main's return value.
+ * exec() builds the user stack so that on entry:
+ *   esp+0  = sentinel return address (0xFFFFFFFF)
+ *   esp+4  = argc
+ *   esp+8  = argv (char **)
+ *
+ * That matches cdecl, so we can call main(argc, argv) directly. After
+ * main returns, run atexit handlers, then call exit() with the status.
  */
 
-.section .text.entry
+.section .text.entry, "ax"
 .globl _start
-
 _start:
-    push    {r0, r1}
-    bl      environ_init
-    bl      stdio_init
-    pop     {r0, r1}
-    bl      main
-    /* r0 = main's return value — save it, run atexit, then exit */
-    mov     r4, r0
-    bl      _run_atexit
-    mov     r0, r4
-    mov     r7, #1      /* SYS_exit */
-    swi     #0
-1:  b       1b
+    xorl    %ebp, %ebp                  /* terminate frame chain */
+
+    /* Initialise environment + stdio. They take no args. */
+    call    environ_init
+    call    stdio_init
+
+    /* main(argc, argv) — argc and argv are already on the stack at
+       offsets 4 and 8 from our entry esp. We didn't push anything, so
+       (esp+4)/(esp+8) still hold them. Push them as cdecl args. */
+    movl    8(%esp), %eax        /* argv */
+    movl    4(%esp), %edx        /* argc */
+    pushl   %eax
+    pushl   %edx
+    call    main
+    addl    $8, %esp
+
+    /* eax = main's return value */
+    pushl   %eax
+    call    _run_atexit
+    /* eax/edx may be clobbered, but our pushed status is still on the stack */
+
+    /* exit(status) */
+    /* status was at the top of the stack from the pushl above */
+    call    exit
+1:  jmp     1b

@@ -22,6 +22,8 @@ struct fbinfo {
 };
 
 int  fb_init(void);
+int  fb_init_from_mbi(uint32 mb_info_pa);
+void fb_console_init(void);    /* map LFB into kernel and clear screen */
 void fb_putc(int c);
 void fb_flip(void);     /* Swap front/back buffers (double buffering) */
 

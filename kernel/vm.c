@@ -1,334 +1,222 @@
 /*
- * vm.c - ARMv6 virtual memory management
+ * vm.c - i386 paging
  *
- * Phase 3: Kernel identity map using 1MB section descriptors.
- *          L2 page table infrastructure for future user mappings.
+ * Layout: page directory (1024 PDEs) + leaf page tables (1024 PTEs each).
  *
- * ARMv6 MMU (ARM1176JZF-S):
- *   - L1 table: 4096 entries x 4 bytes = 16KB, 16KB-aligned
- *   - L1 section: maps 1MB directly
- *   - L1 coarse: points to L2 table (256 entries x 4 bytes = 1KB)
- *   - L2 small page: maps 4KB
- *
- * CP15 registers used:
- *   c1 (SCTLR)  - System Control: bit 0 = MMU enable
- *   c2 (TTBR0)  - Translation Table Base Register 0
- *   c2 (TTBCR)  - Translation Table Base Control
- *   c3 (DACR)   - Domain Access Control Register
- *   c7          - Cache/TLB operations
- *   c8          - TLB invalidate
+ * The kernel page directory uses 4 MiB PSE entries to map all of physical
+ * RAM into the high half [KERNBASE, KERNBASE+PHYSTOP). User address spaces
+ * inherit those high-half PDEs and add 4 KiB leaf mappings below KERNBASE.
  */
 
 #include "types.h"
+#include "x86.h"
 #include "vm.h"
 #include "kalloc.h"
-#include "printf.h"
 #include "string.h"
+#include "printf.h"
+#include "gdt.h"
 #include "proc.h"
 
-/* Kernel L1 page table — static, 16KB-aligned */
-static uint32 kernel_l1[4096] __attribute__((aligned(16384)));
+extern char __end[];
 
-/* Pool of L1 page tables for user processes (16KB each, 16KB-aligned) */
-#define L1_POOL_SIZE 8
-static uint32 l1_pool[L1_POOL_SIZE][4096] __attribute__((aligned(16384)));
-static int l1_pool_used[L1_POOL_SIZE];
+/* The kernel page directory. 4 KiB-aligned via section attribute. */
+static pde_t kpgdir[1024] __attribute__((aligned(4096)));
 
-/* DSB + ISB barrier */
-static inline void dsb(void)
+pde_t *get_kpgdir(void) { return kpgdir; }
+
+static inline void lcr3(uint32 v)
 {
-    __asm__ volatile("mcr p15, 0, %0, c7, c10, 4" : : "r"(0) : "memory");
-}
-
-static inline void isb(void)
-{
-    __asm__ volatile("mcr p15, 0, %0, c7, c5, 4" : : "r"(0) : "memory");
-}
-
-/* Invalidate entire TLB */
-static inline void tlb_invalidate(void)
-{
-    __asm__ volatile("mcr p15, 0, %0, c8, c7, 0" : : "r"(0) : "memory");
+    __asm__ volatile("movl %0, %%cr3" : : "r"(v) : "memory");
 }
 
 /*
- * vm_init - Set up kernel page table and enable MMU
+ * vm_init - Build the kernel page directory and switch CR3 to it.
+ *
+ * Maps PA [0, PHYSTOP) at VA [KERNBASE, KERNBASE+PHYSTOP) using 4 MiB
+ * PSE pages. Also identity-maps the first 4 MiB temporarily so the
+ * instruction following the CR3 reload still executes (we drop the
+ * identity map immediately afterwards by zeroing PDE 0).
  */
 void vm_init(void)
 {
-    uint32 i;
+    /* Zero the page directory. */
+    for (int i = 0; i < 1024; i++)
+        kpgdir[i] = 0;
 
-    /* Clear L1 table */
-    for (i = 0; i < 4096; i++)
-        kernel_l1[i] = L1_FAULT;
+    /* Map the high half: VA [KERNBASE..) -> PA [0..PHYSTOP) using 4 MiB pages. */
+    uint32 pa;
+    for (pa = 0; pa < PHYSTOP; pa += 0x400000) {
+        int idx = PDX(KERNBASE + pa);
+        kpgdir[idx] = pa | PTE_P | PTE_W | PTE_PS;
+    }
 
-    /*
-     * Identity map RAM: 0x00000000 - 0x1FFFFFFF (512 sections)
-     * Normal memory, non-cacheable, SVC read/write
-     */
-    for (i = 0; i < (PHYS_TOP >> 20); i++)
-        kernel_l1[i] = (i << 20) | SECT_KERNEL;
+    /* Temporary identity map for the first 4 MiB so the CR3 reload
+       doesn't fault on the next instruction. We zero PDE 0 right after. */
+    kpgdir[0] = 0x00000000 | PTE_P | PTE_W | PTE_PS;
 
-    /*
-     * Identity map peripherals: 0x20000000 - 0x20FFFFFF (16 sections)
-     * Device memory, SVC read/write, no execute
-     */
-    for (i = (PERIPH_BASE >> 20); i < (PERIPH_END >> 20); i++)
-        kernel_l1[i] = (i << 20) | SECT_DEVICE;
+    lcr3(V2P(kpgdir));
 
-    /*
-     * Set TTBCR.N = 0: TTBR0 covers the full 4GB address space.
-     */
-    __asm__ volatile("mcr p15, 0, %0, c2, c0, 2" : : "r"(0));
-
-    /*
-     * Set TTBR0 to kernel_l1.
-     * Bits [31:14] = table base address (16KB aligned)
-     * Bits [13:0]  = 0 (no caching of page table walks for now)
-     */
-    __asm__ volatile("mcr p15, 0, %0, c2, c0, 0" : : "r"(kernel_l1));
-
-    /*
-     * Set DACR: Domain 0 = Manager (0b11) — no permission checks.
-     * We'll tighten this when user mode is added.
-     */
-    __asm__ volatile("mcr p15, 0, %0, c3, c0, 0" : : "r"(0x3));
-
-    /* Invalidate TLB before enabling MMU */
-    tlb_invalidate();
-    dsb();
-    isb();
-
-    /*
-     * Enable MMU: set bit 0 of SCTLR (c1).
-     * Leave caches disabled for now (bits 2, 12 = 0).
-     * Keep AFE (bit 29) = 0 (use AP bits as permissions).
-     * Keep TRE (bit 28) = 0 (TEX remap disabled).
-     */
-    uint32 sctlr;
-    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
-    sctlr |= 1;  /* MMU enable */
-    __asm__ volatile("mcr p15, 0, %0, c1, c0, 0" : : "r"(sctlr));
-
-    dsb();
-    isb();
-
-    printf("vm_init: MMU enabled, %u MB RAM + %u MB peripherals mapped\n",
-           PHYS_TOP >> 20, (PERIPH_END - PERIPH_BASE) >> 20);
+    /* Drop the identity map and flush. */
+    kpgdir[0] = 0;
+    lcr3(V2P(kpgdir));
 }
 
 /*
- * switchuvm - Load a process's L1 page table into TTBR0.
+ * setupkvm - Allocate a new page directory containing the kernel mappings.
  */
-void switchuvm(uint32 *l1)
+pde_t *setupkvm(void)
 {
-    __asm__ volatile("mcr p15, 0, %0, c2, c0, 0" : : "r"(l1));
-    tlb_invalidate();
-    dsb();
-    isb();
+    pde_t *pgdir = (pde_t *)kalloc();
+    if (pgdir == 0)
+        return 0;
+    memset(pgdir, 0, 4096);
+    /* Copy the kernel half (entries 768..1023). */
+    for (int i = 768; i < 1024; i++)
+        pgdir[i] = kpgdir[i];
+    return pgdir;
 }
 
 /*
- * switchkvm - Load the kernel's L1 page table into TTBR0.
- */
-void switchkvm(void)
-{
-    __asm__ volatile("mcr p15, 0, %0, c2, c0, 0" : : "r"(kernel_l1));
-    tlb_invalidate();
-    dsb();
-    isb();
-}
-
-/*
- * walk - Walk the L1/L2 page tables, return pointer to the L2 PTE for va.
- *        If alloc is set, allocate L2 table if missing.
+ * walk - Find or create a leaf PTE for the given user virtual address.
  *
- * Used for user address spaces with 4KB page granularity.
+ * Walks the page directory to the leaf page table containing `va`. If
+ * `alloc` is set and the table doesn't exist, allocates one.
  */
-uint32 *walk(uint32 *l1, uintptr va, int alloc)
+static pte_t *walk(pde_t *pgdir, uint32 va, int alloc)
 {
-    uint32 l1_idx = va >> 20;
-    uint32 *l1e = &l1[l1_idx];
+    pde_t *pde = &pgdir[PDX(va)];
+    pte_t *pgtab;
 
-    uint32 *l2;
-
-    if ((*l1e & 0x3) == L1_COARSE) {
-        /* L2 table already exists */
-        l2 = (uint32 *)(*l1e & 0xFFFFFC00);
+    if (*pde & PTE_P) {
+        pgtab = (pte_t *)P2V(PTE_ADDR(*pde));
     } else {
         if (!alloc)
-            return NULL;
-
-        /* Allocate a page for L2 table (only 1KB needed, wastes 3KB) */
-        l2 = (uint32 *)kalloc();
-        if (l2 == NULL)
-            return NULL;
-
-        /* Zero the L2 table */
-        for (int j = 0; j < 256; j++)
-            l2[j] = 0;
-
-        /* Install L2 table pointer in L1 */
-        *l1e = ((uint32)l2 & 0xFFFFFC00) | L1_COARSE_DOM(0) | L1_COARSE;
+            return 0;
+        pgtab = (pte_t *)kalloc();
+        if (pgtab == 0)
+            return 0;
+        memset(pgtab, 0, 4096);
+        *pde = V2P(pgtab) | PTE_P | PTE_W | PTE_U;
     }
-
-    /* L2 index: bits [19:12] of the virtual address */
-    uint32 l2_idx = (va >> 12) & 0xFF;
-    return &l2[l2_idx];
+    return &pgtab[PTX(va)];
 }
 
 /*
- * mappages - Map [va, va+size) to [pa, pa+size) with given permissions.
+ * mappages - Map [va, va+size) to [pa, pa+size) with the given perm.
  */
-int mappages(uint32 *l1, uintptr va, uint32 size, uintptr pa, uint32 perm)
+int mappages(pde_t *pgdir, uint32 va, uint32 size, uint32 pa, uint32 perm)
 {
-    uintptr a = PGROUNDDOWN(va);
-    uintptr end = PGROUNDDOWN(va + size - 1);
-
+    uint32 a = va & ~0xFFFu;
+    uint32 last = (va + size - 1) & ~0xFFFu;
     for (;;) {
-        uint32 *pte = walk(l1, a, 1);
-        if (pte == NULL)
+        pte_t *pte = walk(pgdir, a, 1);
+        if (pte == 0)
             return -1;
-
-        if (*pte & L2_SMALL_PAGE)
-            panic("mappages: remap at %p", (void *)a);
-
-        *pte = (pa & 0xFFFFF000) | perm | L2_SMALL_PAGE;
-
-        if (a == end)
+        if (*pte & PTE_P)
+            return -1;                       /* remap */
+        *pte = pa | perm | PTE_P;
+        if (a == last)
             break;
-        a += PAGE_SIZE;
-        pa += PAGE_SIZE;
+        a  += 4096;
+        pa += 4096;
     }
-
     return 0;
 }
 
 /*
- * uvmcreate - Create a new user page table (L1 table) from the static pool.
- *             Pre-maps kernel sections so kernel is accessible in all spaces.
+ * inituvm - Load `init` (sz bytes, sz <= 4 KiB) into the first user page
+ * of `pgdir` mapped at virtual address 0.
+ */
+int inituvm(pde_t *pgdir, char *init, uint32 sz)
+{
+    if (sz >= 4096)
+        return -1;
+    char *mem = (char *)kalloc();
+    if (mem == 0)
+        return -1;
+    memset(mem, 0, 4096);
+    if (mappages(pgdir, 0, 4096, V2P(mem), PTE_W | PTE_U) < 0)
+        return -1;
+    memmove(mem, init, sz);
+    return 0;
+}
+
+/*
+ * switchuvm - Switch to process p's address space and update tss.esp0.
+ */
+extern void tss_set_kstack(uint32 esp0);
+
+void switchuvm(struct proc *p)
+{
+    if (p == 0 || p->pgdir == 0 || p->kstack == 0)
+        return;
+    tss_set_kstack((uint32)p->kstack + 4096);    /* top of kstack */
+    lcr3(V2P(p->pgdir));
+}
+
+/*
+ * freevm - Free a user page directory and all the user pages it maps.
  *
- *             TTBR0 requires 16KB alignment, so we use a pre-allocated pool
- *             rather than kalloc (which doesn't guarantee alignment).
+ * MMIO mappings (e.g. the framebuffer LFB at 0xFD000000) are NOT kalloc-
+ * owned, so we skip any PTE whose physical address is outside the RAM
+ * region [0, PHYSTOP). The leaf page table itself is always kalloc'd.
  */
-uint32 *uvmcreate(void)
+void freevm(pde_t *pgdir)
 {
-    /* Find a free L1 table in the pool */
-    int slot = -1;
-    for (int i = 0; i < L1_POOL_SIZE; i++) {
-        if (!l1_pool_used[i]) {
-            slot = i;
-            break;
+    if (pgdir == 0)
+        return;
+    for (uint32 i = 0; i < PDX(KERNBASE); i++) {
+        if (pgdir[i] & PTE_P) {
+            pte_t *pgtab = (pte_t *)P2V(PTE_ADDR(pgdir[i]));
+            for (int j = 0; j < 1024; j++) {
+                if (pgtab[j] & PTE_P) {
+                    uint32 pa = PTE_ADDR(pgtab[j]);
+                    if (pa < PHYSTOP)
+                        kfree(P2V(pa));
+                }
+            }
+            kfree(pgtab);
         }
     }
-    if (slot < 0)
-        return NULL;
-
-    l1_pool_used[slot] = 1;
-    uint32 *l1 = l1_pool[slot];
-
-    /* Copy kernel mappings (sections for RAM + peripherals) */
-    for (int i = 0; i < 4096; i++)
-        l1[i] = kernel_l1[i];
-
-    return l1;
+    kfree(pgdir);
 }
 
 /*
- * uvmfree - Free a user page table and all its L2 tables and user pages.
- *           User pages live at [USER_BASE, USER_BASE + sz).
+ * uvmcreate - Allocate a new user page directory pre-populated with
+ * the kernel half. Equivalent to setupkvm() but kept under a separate
+ * name for parity with the existing exec/fork code.
  */
-void uvmfree(uint32 *l1, uint32 sz)
+pde_t *uvmcreate(void)
 {
-    /* Free user pages */
-    for (uintptr va = USER_BASE; va < USER_BASE + sz; va += PAGE_SIZE) {
-        uint32 *pte = walk(l1, va, 0);
-        if (pte && (*pte & L2_SMALL_PAGE)) {
-            uintptr pa = *pte & 0xFFFFF000;
-            kfree((void *)pa);
-        }
-    }
+    return setupkvm();
+}
 
-    /* Free L2 tables in the user region */
-    uint32 l1_start = USER_BASE >> 20;
-    uint32 l1_end = (USER_BASE + sz + (1 << 20) - 1) >> 20;
-
-    for (uint32 i = l1_start; i < l1_end; i++) {
-        if ((l1[i] & 0x3) == L1_COARSE) {
-            uint32 *l2 = (uint32 *)(l1[i] & 0xFFFFFC00);
-            kfree(l2);
-        }
-    }
-
-    /* Return the L1 table to the pool */
-    for (int i = 0; i < L1_POOL_SIZE; i++) {
-        if (l1_pool[i] == l1) {
-            l1_pool_used[i] = 0;
-            break;
-        }
-    }
+void uvmfree(pde_t *pgdir, uint32 sz)
+{
+    (void)sz;   /* freevm walks the whole user half */
+    freevm(pgdir);
 }
 
 /*
- * copyuvm - Copy a user address space for fork().
- *           Copies all user pages at [USER_BASE, USER_BASE + sz).
+ * uvmalloc - Grow user memory from oldsz to newsz, allocating pages
+ * and mapping them. Returns new size, or 0 on failure.
  */
-uint32 *copyuvm(uint32 *parent_l1, uint32 sz)
-{
-    uint32 *child_l1 = uvmcreate();
-    if (child_l1 == NULL)
-        return NULL;
-
-    for (uintptr va = USER_BASE; va < USER_BASE + sz; va += PAGE_SIZE) {
-        uint32 *pte = walk(parent_l1, va, 0);
-        if (pte == NULL || !(*pte & L2_SMALL_PAGE))
-            continue;
-
-        uintptr pa = *pte & 0xFFFFF000;
-        uint32 flags = *pte & 0xFFF & ~L2_SMALL_PAGE;
-
-        void *newpage = kalloc();
-        if (newpage == NULL)
-            goto bad;
-
-        memcpy(newpage, (void *)pa, PAGE_SIZE);
-
-        if (mappages(child_l1, va, PAGE_SIZE, (uintptr)newpage, flags) < 0) {
-            kfree(newpage);
-            goto bad;
-        }
-    }
-
-    return child_l1;
-
-bad:
-    uvmfree(child_l1, sz);
-    return NULL;
-}
-
-/*
- * uvmalloc - Grow user memory from oldsz to newsz by allocating pages.
- *            Returns newsz on success, 0 on failure.
- */
-uint32 uvmalloc(uint32 *l1, uint32 oldsz, uint32 newsz)
+uint32 uvmalloc(pde_t *pgdir, uint32 oldsz, uint32 newsz)
 {
     if (newsz < oldsz)
         return oldsz;
 
-    uint32 perm = L2_PAGE_AP(AP_FULL) | L2_PAGE_TEX(1);
-    uintptr a = PGROUNDUP(USER_BASE + oldsz);
-    uintptr end = USER_BASE + newsz;
-
-    for (; a < end; a += PAGE_SIZE) {
-        void *page = kalloc();
-        if (page == NULL) {
-            uvmdealloc(l1, newsz, oldsz);
+    uint32 a;
+    for (a = (oldsz + 4095) & ~4095u; a < newsz; a += 4096) {
+        char *mem = (char *)kalloc();
+        if (mem == 0) {
+            uvmdealloc(pgdir, a, oldsz);
             return 0;
         }
-        memset(page, 0, PAGE_SIZE);
-        if (mappages(l1, a, PAGE_SIZE, (uintptr)page, perm) < 0) {
-            kfree(page);
-            uvmdealloc(l1, newsz, oldsz);
+        memset(mem, 0, 4096);
+        if (mappages(pgdir, USER_BASE + a, 4096, V2P(mem), PTE_W | PTE_U) < 0) {
+            kfree(mem);
+            uvmdealloc(pgdir, a, oldsz);
             return 0;
         }
     }
@@ -336,24 +224,57 @@ uint32 uvmalloc(uint32 *l1, uint32 oldsz, uint32 newsz)
 }
 
 /*
- * uvmdealloc - Shrink user memory from oldsz to newsz by freeing pages.
- *              Returns newsz.
+ * uvmdealloc - Shrink user memory from oldsz to newsz, freeing pages.
  */
-uint32 uvmdealloc(uint32 *l1, uint32 oldsz, uint32 newsz)
+uint32 uvmdealloc(pde_t *pgdir, uint32 oldsz, uint32 newsz)
 {
     if (newsz >= oldsz)
         return oldsz;
 
-    uintptr a = PGROUNDUP(USER_BASE + newsz);
-    uintptr end = PGROUNDUP(USER_BASE + oldsz);
-
-    for (; a < end; a += PAGE_SIZE) {
-        uint32 *pte = walk(l1, a, 0);
-        if (pte && (*pte & L2_SMALL_PAGE)) {
-            uintptr pa = *pte & 0xFFFFF000;
-            kfree((void *)pa);
+    uint32 a;
+    for (a = (newsz + 4095) & ~4095u; a < oldsz; a += 4096) {
+        pte_t *pte = walk(pgdir, USER_BASE + a, 0);
+        if (pte && (*pte & PTE_P)) {
+            uint32 pa = PTE_ADDR(*pte);
+            if (pa < PHYSTOP)
+                kfree(P2V(pa));
             *pte = 0;
         }
     }
+    /* Flush TLB if this is the active pgdir. */
+    extern struct proc *curproc;
+    if (curproc && curproc->pgdir == pgdir)
+        lcr3(V2P(pgdir));
     return newsz;
+}
+
+/*
+ * copyuvm - Duplicate a user address space (used by fork()).
+ */
+pde_t *copyuvm(pde_t *parent, uint32 sz)
+{
+    pde_t *child = setupkvm();
+    if (!child)
+        return 0;
+
+    for (uint32 a = 0; a < sz; a += 4096) {
+        pte_t *pte = walk(parent, USER_BASE + a, 0);
+        if (!pte || !(*pte & PTE_P))
+            continue;
+        uint32 pa   = PTE_ADDR(*pte);
+        uint32 perm = *pte & 0xFFF;
+        char *mem = (char *)kalloc();
+        if (!mem)
+            goto bad;
+        memmove(mem, P2V(pa), 4096);
+        if (mappages(child, USER_BASE + a, 4096, V2P(mem), perm & ~PTE_P) < 0) {
+            kfree(mem);
+            goto bad;
+        }
+    }
+    return child;
+
+bad:
+    freevm(child);
+    return 0;
 }

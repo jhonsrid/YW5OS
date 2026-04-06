@@ -1,25 +1,18 @@
 /*
- * kalloc.c - Physical page allocator
+ * kalloc.c - Physical page allocator (i386, higher-half kernel)
  *
- * Simple free-list allocator (xv6 style).
- * Each free page contains a pointer to the next free page at its start.
- *
- * Memory layout (RPi Zero, 512MB RAM):
- *   0x00000000 - 0x00007FFF : Exception vectors, stacks (reserved)
- *   0x00008000 - __end      : Kernel code + data
- *   __end      - PHYS_TOP   : Free pages
- *
- * QEMU raspi0 provides 512MB (0x20000000 bytes), but the peripheral
- * region starts at 0x20000000, so usable RAM is 0x00000000 - 0x1FFFFFFF.
+ * Free pages live on a singly-linked list. The pointers stored in
+ * pages and returned by kalloc() are KERNEL VIRTUAL addresses in the
+ * high-half identity window [KERNBASE, KERNBASE+PHYSTOP). Code that
+ * needs the matching physical address must call V2P().
  */
 
 #include "types.h"
 #include "kalloc.h"
+#include "vm.h"
 #include "printf.h"
 
-#define PHYS_TOP    0x20000000  /* 512 MB — peripheral base */
-
-extern char __end[];  /* Defined by linker script */
+extern char __end[];
 
 struct freepage {
     struct freepage *next;
@@ -30,22 +23,21 @@ static struct {
     uint32 nfree;
 } kmem;
 
-void kfree(void *pa)
+void kfree(void *va)
 {
-    uintptr addr = (uintptr)pa;
+    uint32 a = (uint32)va;
 
-    /* Sanity checks */
-    if (addr % PAGE_SIZE != 0)
-        panic("kfree: unaligned address %p", pa);
-    if (addr < (uintptr)__end || addr >= PHYS_TOP)
-        panic("kfree: address out of range %p", pa);
+    if (a % PAGE_SIZE != 0)
+        panic("kfree: unaligned %p", va);
+    if (a < (uint32)__end || V2P(a) >= PHYSTOP)
+        panic("kfree: out of range %p", va);
 
-    /* Fill with junk to catch use-after-free */
-    uint8 *p = (uint8 *)pa;
+    /* Fill with junk to catch use-after-free. */
+    uint8 *p = (uint8 *)va;
     for (uint32 i = 0; i < PAGE_SIZE; i++)
         p[i] = 0xAA;
 
-    struct freepage *fp = (struct freepage *)pa;
+    struct freepage *fp = (struct freepage *)va;
     fp->next = kmem.freelist;
     kmem.freelist = fp;
     kmem.nfree++;
@@ -60,7 +52,7 @@ void *kalloc(void)
     kmem.freelist = fp->next;
     kmem.nfree--;
 
-    /* Fill with junk to catch uninitialized reads */
+    /* Poison so use-before-init is loud. */
     uint8 *p = (uint8 *)fp;
     for (uint32 i = 0; i < PAGE_SIZE; i++)
         p[i] = 0x55;
@@ -73,12 +65,14 @@ void kinit(void)
     kmem.freelist = NULL;
     kmem.nfree = 0;
 
-    /* Free all pages from end of kernel to top of physical RAM */
-    uintptr start = PGROUNDUP((uintptr)__end);
-    uintptr end = PHYS_TOP;
+    /* Free all pages from the first page after the kernel up to the top
+       of physical RAM. We work in kernel virtual addresses; the high-half
+       window covers all of [0, PHYSTOP). */
+    uint32 start = PGROUNDUP((uint32)__end);
+    uint32 end   = (uint32)P2V(PHYSTOP);
 
-    for (uintptr pa = start; pa + PAGE_SIZE <= end; pa += PAGE_SIZE)
-        kfree((void *)pa);
+    for (uint32 a = start; a + PAGE_SIZE <= end; a += PAGE_SIZE)
+        kfree((void *)a);
 
     printf("kinit: %u free pages (%u MB)\n",
            kmem.nfree, (kmem.nfree * PAGE_SIZE) / (1024 * 1024));

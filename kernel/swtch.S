@@ -1,26 +1,39 @@
 /*
- * swtch.S - Context switch for ARMv6
+ * swtch.S - Context switch for i386
  *
- * void swtch(struct context **old, struct context *new_ctx);
+ * void swtch(struct context **old, struct context *new);
  *
- * Save callee-saved registers (r4-r11) and lr onto current stack,
- * store sp into *old, load sp from new_ctx, restore registers.
- *
- * r0 = struct context **old  (where to save current sp)
- * r1 = struct context *new   (sp to restore)
+ * Saves callee-saved registers (ebp, ebx, esi, edi) and the return
+ * address (eip, on the stack already from `call`). The "context" is
+ * just the saved value of esp pointing at this frame.
  */
 
+.section .text
 .globl swtch
-
+.type   swtch, @function
 swtch:
-    /* Save current context */
-    push    {r4-r11, lr}
+    movl    4(%esp), %eax           /* eax = old (struct context **) */
+    movl    8(%esp), %edx           /* edx = new (struct context *)  */
 
-    /* *old = sp */
-    str     sp, [r0]
+    /* Save callee-saved registers onto the current (old) stack. */
+    pushl   %ebp
+    pushl   %ebx
+    pushl   %esi
+    pushl   %edi
 
-    /* sp = new_ctx */
-    mov     sp, r1
+    /* *old = current esp */
+    movl    %esp, (%eax)
 
-    /* Restore new context and return */
-    pop     {r4-r11, pc}
+    /* Switch stacks. */
+    movl    %edx, %esp
+
+    /* Restore callee-saved registers from the new stack. */
+    popl    %edi
+    popl    %esi
+    popl    %ebx
+    popl    %ebp
+
+    /* `ret` pops the saved eip from new context and resumes there. */
+    ret
+
+.size swtch, . - swtch

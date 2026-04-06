@@ -10,7 +10,7 @@
 #include "printf.h"
 #include "string.h"
 
-extern void emmc_rw(struct buf *b, int write);
+extern void ide_rw(struct buf *b, int write);
 
 static struct {
     struct buf buf[NBUF];
@@ -70,7 +70,7 @@ struct buf *bread(uint32 dev, uint32 blockno)
 {
     struct buf *b = bget(dev, blockno);
     if (!b->valid) {
-        emmc_rw(b, 0);  /* read from disk */
+        ide_rw(b, 0);   /* read from disk */
         b->valid = 1;
     }
     return b;
@@ -81,7 +81,7 @@ struct buf *bread(uint32 dev, uint32 blockno)
  */
 void bwrite(struct buf *b)
 {
-    emmc_rw(b, 1);  /* write to disk */
+    ide_rw(b, 1);   /* write to disk */
 }
 
 /*

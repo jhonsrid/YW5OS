@@ -1,8 +1,12 @@
 /*
- * syscall.c - System call dispatcher and implementations
+ * syscall.c - i386 syscall dispatcher and implementations
+ *
+ * ABI: int $0x80 with eax = syscall number, ebx/ecx/edx/esi/edi = args.
+ * Return value goes back in eax. The trapframe is built by alltraps.
  */
 
 #include "types.h"
+#include "x86.h"
 #include "trap.h"
 #include "proc.h"
 #include "fs.h"
@@ -14,15 +18,24 @@
 #include "kalloc.h"
 #include "printf.h"
 #include "string.h"
-#include "fb.h"
 #include "timer.h"
 #include "elf.h"
+#include "uart.h"
+#include "gdt.h"
+#include "fb.h"
 
-/* Allocate a file descriptor for the given file */
+extern int console_readraw(void);
+
+#define A0(tf) ((tf)->ebx)
+#define A1(tf) ((tf)->ecx)
+#define A2(tf) ((tf)->edx)
+#define A3(tf) ((tf)->esi)
+#define A4(tf) ((tf)->edi)
+
 static int fdalloc(struct file *f)
 {
     for (int fd = 0; fd < NOFILE; fd++) {
-        if (curproc->ofile[fd] == NULL) {
+        if (curproc->ofile[fd] == 0) {
             curproc->ofile[fd] = f;
             return fd;
         }
@@ -30,34 +43,32 @@ static int fdalloc(struct file *f)
     return -1;
 }
 
-/* ---- Syscall implementations ---- */
-
 static int sys_read(int fd, char *buf, int n)
 {
-    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == NULL)
+    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0)
         return -1;
     return fileread(curproc->ofile[fd], buf, n);
 }
 
 static int sys_write(int fd, char *buf, int n)
 {
-    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == NULL)
+    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0)
         return -1;
     return filewrite(curproc->ofile[fd], buf, n);
 }
 
 static int sys_close(int fd)
 {
-    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == NULL)
+    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0)
         return -1;
     fileclose(curproc->ofile[fd]);
-    curproc->ofile[fd] = NULL;
+    curproc->ofile[fd] = 0;
     return 0;
 }
 
 static int sys_dup(int fd)
 {
-    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == NULL)
+    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0)
         return -1;
     struct file *f = curproc->ofile[fd];
     int newfd = fdalloc(filedup(f));
@@ -70,7 +81,7 @@ static int sys_dup(int fd)
 
 static int sys_fstat(int fd, struct stat *st)
 {
-    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == NULL)
+    if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0)
         return -1;
     return filestat(curproc->ofile[fd], st);
 }
@@ -84,16 +95,10 @@ static int sys_open(const char *path, int omode)
 
     if (omode & O_CREATE) {
         struct inode *dp = nameiparent(path, name);
-        if (dp == NULL) {
-            end_op();
-            return -1;
-        }
-
+        if (!dp) { end_op(); return -1; }
         ilock(dp);
-
-        /* Check if already exists */
-        ip = dirlookup(dp, name, NULL);
-        if (ip != NULL) {
+        ip = dirlookup(dp, name, 0);
+        if (ip) {
             iunlockput(dp);
             ilock(ip);
             if (ip->type == T_DIR && (omode & (O_WRONLY | O_RDWR))) {
@@ -102,15 +107,10 @@ static int sys_open(const char *path, int omode)
                 return -1;
             }
         } else {
-            /* Create new file */
             ip = ialloc(dp->dev, T_FILE);
-            if (ip == NULL) {
-                iunlockput(dp);
-                end_op();
-                return -1;
-            }
+            if (!ip) { iunlockput(dp); end_op(); return -1; }
             ilock(ip);
-            ip->mode = 0644;  /* rw-r--r-- default for files */
+            ip->mode  = 0644;
             ip->nlink = 1;
             iupdate(ip);
             dirlink(dp, name, ip->inum);
@@ -118,10 +118,7 @@ static int sys_open(const char *path, int omode)
         }
     } else {
         ip = namei(path);
-        if (ip == NULL) {
-            end_op();
-            return -1;
-        }
+        if (!ip) { end_op(); return -1; }
         ilock(ip);
         if (ip->type == T_DIR && (omode & (O_WRONLY | O_RDWR))) {
             iunlockput(ip);
@@ -130,23 +127,13 @@ static int sys_open(const char *path, int omode)
         }
     }
 
-    /* Check permissions (owner bits: mode >> 6 gives rwx for owner) */
     if (ip->type != T_DEVICE) {
-        uint16 m = ip->mode >> 6;  /* Owner permission bits */
-        int want_read = !(omode & O_WRONLY);  /* O_RDONLY(0) or O_RDWR needs read */
+        uint16 m = ip->mode >> 6;
+        int want_read  = !(omode & O_WRONLY);
         int want_write = (omode & O_WRONLY) || (omode & O_RDWR);
-        if (want_read && !(m & PERM_R)) {
-            iunlockput(ip);
-            end_op();
-            return -1;
-        }
-        if (want_write && !(m & PERM_W)) {
-            iunlockput(ip);
-            end_op();
-            return -1;
-        }
+        if (want_read && !(m & PERM_R))  { iunlockput(ip); end_op(); return -1; }
+        if (want_write && !(m & PERM_W)) { iunlockput(ip); end_op(); return -1; }
     }
-
     if (ip->type == T_DEVICE && ip->major >= NDEV) {
         iunlockput(ip);
         end_op();
@@ -154,34 +141,23 @@ static int sys_open(const char *path, int omode)
     }
 
     struct file *f = filealloc();
-    if (f == NULL) {
-        iunlockput(ip);
-        end_op();
-        return -1;
-    }
-
+    if (!f) { iunlockput(ip); end_op(); return -1; }
     int fd = fdalloc(f);
-    if (fd < 0) {
-        fileclose(f);
-        iunlockput(ip);
-        end_op();
-        return -1;
-    }
+    if (fd < 0) { fileclose(f); iunlockput(ip); end_op(); return -1; }
 
     if (ip->type == T_DEVICE) {
-        f->type = FD_DEVICE;
+        f->type  = FD_DEVICE;
         f->major = ip->major;
     } else {
         f->type = FD_INODE;
-        f->off = 0;
+        f->off  = 0;
     }
-    f->ip = ip;
+    f->ip       = ip;
     f->readable = !(omode & O_WRONLY);
     f->writable = (omode & O_WRONLY) || (omode & O_RDWR);
 
-    if ((omode & O_TRUNC) && ip->type == T_FILE) {
+    if ((omode & O_TRUNC) && ip->type == T_FILE)
         itrunc(ip);
-    }
 
     iunlock(ip);
     end_op();
@@ -191,26 +167,16 @@ static int sys_open(const char *path, int omode)
 static int sys_mknod(const char *path, int major, int minor)
 {
     begin_op();
-
     char name[DIRSIZ] = {0};
     struct inode *dp = nameiparent(path, name);
-    if (dp == NULL) {
-        end_op();
-        return -1;
-    }
-
+    if (!dp) { end_op(); return -1; }
     ilock(dp);
-
     struct inode *ip = ialloc(dp->dev, T_DEVICE);
-    if (ip == NULL) {
-        iunlockput(dp);
-        end_op();
-        return -1;
-    }
+    if (!ip) { iunlockput(dp); end_op(); return -1; }
     ilock(ip);
     ip->major = major;
     ip->minor = minor;
-    ip->mode = 0666;  /* rw-rw-rw- for devices */
+    ip->mode  = 0666;
     ip->nlink = 1;
     iupdate(ip);
     dirlink(dp, name, ip->inum);
@@ -223,30 +189,18 @@ static int sys_mknod(const char *path, int major, int minor)
 static int sys_mkdir(const char *path)
 {
     begin_op();
-
     char name[DIRSIZ] = {0};
     struct inode *dp = nameiparent(path, name);
-    if (dp == NULL) {
-        end_op();
-        return -1;
-    }
+    if (!dp) { end_op(); return -1; }
     ilock(dp);
-
     struct inode *ip = ialloc(dp->dev, T_DIR);
-    if (ip == NULL) {
-        iunlockput(dp);
-        end_op();
-        return -1;
-    }
+    if (!ip) { iunlockput(dp); end_op(); return -1; }
     ilock(ip);
-    ip->mode = 0755;  /* rwxr-xr-x for directories */
+    ip->mode  = 0755;
     ip->nlink = 1;
     iupdate(ip);
-
-    /* "." and ".." entries */
-    dirlink(ip, ".", ip->inum);
+    dirlink(ip, ".",  ip->inum);
     dirlink(ip, "..", dp->inum);
-
     dirlink(dp, name, ip->inum);
     iunlockput(dp);
     iunlockput(ip);
@@ -258,10 +212,7 @@ static int sys_chdir(const char *path)
 {
     begin_op();
     struct inode *ip = namei(path);
-    if (ip == NULL) {
-        end_op();
-        return -1;
-    }
+    if (!ip) { end_op(); return -1; }
     ilock(ip);
     if (ip->type != T_DIR) {
         iunlockput(ip);
@@ -280,34 +231,20 @@ static int sys_unlink(const char *path)
     begin_op();
     char name[DIRSIZ] = {0};
     struct inode *dp = nameiparent(path, name);
-    if (dp == NULL) {
-        end_op();
-        return -1;
-    }
+    if (!dp) { end_op(); return -1; }
     ilock(dp);
-
-    /* Cannot unlink "." or ".." */
     if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) {
         iunlockput(dp);
         end_op();
         return -1;
     }
-
     uint32 off;
     struct inode *ip = dirlookup(dp, name, &off);
-    if (ip == NULL) {
-        iunlockput(dp);
-        end_op();
-        return -1;
-    }
+    if (!ip) { iunlockput(dp); end_op(); return -1; }
     ilock(ip);
-
     if (ip->nlink < 1)
         panic("unlink: nlink");
-
-    /* Don't allow unlinking non-empty directories */
     if (ip->type == T_DIR) {
-        /* Check if directory is empty (only . and ..) */
         struct dirent de;
         int empty = 1;
         for (uint32 doff = 0; doff < ip->size; doff += sizeof(de)) {
@@ -327,18 +264,14 @@ static int sys_unlink(const char *path)
             return -1;
         }
     }
-
-    /* Zero the directory entry */
     struct dirent de;
     memset(&de, 0, sizeof(de));
     writei(dp, (char *)&de, off, sizeof(de));
-
     if (ip->type == T_DIR) {
         dp->nlink--;
         iupdate(dp);
     }
     iunlockput(dp);
-
     ip->nlink--;
     iupdate(ip);
     iunlockput(ip);
@@ -349,12 +282,8 @@ static int sys_unlink(const char *path)
 static int sys_link(const char *oldpath, const char *newpath)
 {
     begin_op();
-
     struct inode *ip = namei(oldpath);
-    if (ip == NULL) {
-        end_op();
-        return -1;
-    }
+    if (!ip) { end_op(); return -1; }
     ilock(ip);
     if (ip->type == T_DIR) {
         iunlockput(ip);
@@ -367,15 +296,13 @@ static int sys_link(const char *oldpath, const char *newpath)
 
     char name[DIRSIZ] = {0};
     struct inode *dp = nameiparent(newpath, name);
-    if (dp == NULL)
-        goto bad;
+    if (!dp) goto bad;
     ilock(dp);
     dirlink(dp, name, ip->inum);
     iunlockput(dp);
     iput(ip);
     end_op();
     return 0;
-
 bad:
     ilock(ip);
     ip->nlink--;
@@ -390,21 +317,15 @@ static int sys_pipe(int *fdarray)
     struct file *rf, *wf;
     if (pipealloc(&rf, &wf) < 0)
         return -1;
-
     int fd0 = fdalloc(rf);
-    if (fd0 < 0) {
-        fileclose(rf);
-        fileclose(wf);
-        return -1;
-    }
+    if (fd0 < 0) { fileclose(rf); fileclose(wf); return -1; }
     int fd1 = fdalloc(wf);
     if (fd1 < 0) {
-        curproc->ofile[fd0] = NULL;
+        curproc->ofile[fd0] = 0;
         fileclose(rf);
         fileclose(wf);
         return -1;
     }
-
     fdarray[0] = fd0;
     fdarray[1] = fd1;
     return 0;
@@ -412,30 +333,22 @@ static int sys_pipe(int *fdarray)
 
 #define MAXARG 16
 
-/*
- * loadseg - Load a program segment into page table at vaddr.
- *           Allocates pages as needed, reads data from inode.
- */
-static int loadseg(uint32 *pagetable, uint32 vaddr, struct inode *ip,
+static int loadseg(pde_t *pgdir, uint32 vaddr, struct inode *ip,
                    uint32 offset, uint32 filesz, uint32 memsz, uint32 perm)
 {
-    for (uint32 off = 0; off < memsz; off += PAGE_SIZE) {
-        void *page = kalloc();
-        if (page == NULL) return -1;
-        memset(page, 0, PAGE_SIZE);
-
-        /* Read file data into this page (if within filesz) */
+    for (uint32 off = 0; off < memsz; off += 4096) {
+        char *page = (char *)kalloc();
+        if (!page) return -1;
+        memset(page, 0, 4096);
         if (off < filesz) {
-            uint32 n = PAGE_SIZE;
+            uint32 n = 4096;
             if (filesz - off < n) n = filesz - off;
-            if (readi(ip, (char *)page, offset + off, n) != (int)n) {
+            if (readi(ip, page, offset + off, n) != (int)n) {
                 kfree(page);
                 return -1;
             }
         }
-        /* memsz > filesz portion stays zeroed (BSS) */
-
-        if (mappages(pagetable, vaddr + off, PAGE_SIZE, (uintptr)page, perm) < 0) {
+        if (mappages(pgdir, vaddr + off, 4096, V2P(page), perm) < 0) {
             kfree(page);
             return -1;
         }
@@ -443,26 +356,47 @@ static int loadseg(uint32 *pagetable, uint32 vaddr, struct inode *ip,
     return 0;
 }
 
+#define PGROUNDUP_(a)   (((a) + 4095u) & ~4095u)
+#define PGROUNDDOWN_(a) ((a) & ~4095u)
+
+/* Cheap check that a user VA is at least within the user's allocated
+   range. Doesn't catch unmapped pages within range, but rejects obvious
+   garbage. KERNBASE is the highest user-reachable address + 1. */
+static int useraddr_ok(uint32 va)
+{
+    return va != 0 && va < KERNBASE && va < USER_BASE + curproc->sz;
+}
+
 static int sys_exec(const char *path, char **argv)
 {
-    /* Copy args into kernel memory first (old address space will be freed) */
-    char kargv[MAXARG][64];
-    int argc = 0;
+    char  kargv[MAXARG][64];
+    int   argc = 0;
+
+    if (!useraddr_ok((uint32)path))
+        return -1;
+
     if (argv) {
-        for (; argv[argc] && argc < MAXARG; argc++) {
-            int len = strlen(argv[argc]);
+        if (!useraddr_ok((uint32)argv))
+            return -1;
+        for (; argc < MAXARG; argc++) {
+            /* The argv[] array itself must be readable. */
+            if (!useraddr_ok((uint32)&argv[argc]))
+                return -1;
+            char *s = argv[argc];
+            if (s == 0)
+                break;
+            if (!useraddr_ok((uint32)s))
+                return -1;
+            int len = strlen(s);
             if (len >= 64) len = 63;
-            memmove(kargv[argc], argv[argc], len);
+            memmove(kargv[argc], s, len);
             kargv[argc][len] = 0;
         }
     }
 
     begin_op();
     struct inode *ip = namei(path);
-    if (ip == NULL) {
-        end_op();
-        return -1;
-    }
+    if (!ip) { end_op(); return -1; }
     ilock(ip);
 
     uint32 filesz = ip->size;
@@ -472,67 +406,54 @@ static int sys_exec(const char *path, char **argv)
         return -1;
     }
 
-    /* Create new page table */
-    uint32 *newpg = uvmcreate();
-    if (newpg == NULL) {
+    pde_t *newpg = uvmcreate();
+    if (!newpg) {
         iunlockput(ip);
         end_op();
         return -1;
     }
 
-    uint32 perm = L2_PAGE_AP(AP_FULL) | L2_PAGE_TEX(1);
-    uint32 entry_addr;
-    uint32 end_addr = 0;  /* Highest mapped address (for stack placement) */
+    uint32 perm = PTE_W | PTE_U;
+    uint32 entry_addr = 0;
+    uint32 end_addr   = 0;
 
-    /* Check for ELF magic */
     struct elfhdr elf;
     if (filesz >= sizeof(elf) &&
         readi(ip, (char *)&elf, 0, sizeof(elf)) == sizeof(elf) &&
         elf.magic == ELF_MAGIC) {
 
-        /* ---- ELF binary ---- */
         entry_addr = elf.entry;
-
         struct proghdr ph;
         for (uint32 i = 0; i < elf.phnum; i++) {
             uint32 phoff = elf.phoff + i * sizeof(ph);
-            if (phoff + sizeof(ph) > filesz)
-                goto bad;
-            if (readi(ip, (char *)&ph, phoff, sizeof(ph)) != sizeof(ph))
-                goto bad;
-            if (ph.type != PT_LOAD)
-                continue;
-            if (ph.memsz == 0)
-                continue;
+            if (phoff + sizeof(ph) > filesz) goto bad;
+            if (readi(ip, (char *)&ph, phoff, sizeof(ph)) != sizeof(ph)) goto bad;
+            if (ph.type != PT_LOAD || ph.memsz == 0) continue;
 
-            /* Align vaddr down to page boundary */
-            uint32 va_start = PGROUNDDOWN(ph.vaddr);
-            uint32 va_end = PGROUNDUP(ph.vaddr + ph.memsz);
+            uint32 va_start = PGROUNDDOWN_(ph.vaddr);
+            uint32 va_end   = PGROUNDUP_(ph.vaddr + ph.memsz);
             uint32 file_off = ph.off - (ph.vaddr - va_start);
-            uint32 file_sz = ph.filesz + (ph.vaddr - va_start);
-            uint32 mem_sz = va_end - va_start;
+            uint32 file_sz  = ph.filesz + (ph.vaddr - va_start);
+            uint32 mem_sz   = va_end - va_start;
 
             if (loadseg(newpg, va_start, ip, file_off, file_sz, mem_sz, perm) < 0)
                 goto bad;
-
             if (va_end > end_addr)
                 end_addr = va_end;
         }
     } else {
-        /* ---- Flat binary (legacy) ---- */
         entry_addr = USER_BASE;
-        end_addr = USER_BASE + PGROUNDUP(filesz);
-
+        end_addr   = USER_BASE + PGROUNDUP_(filesz);
         if (loadseg(newpg, USER_BASE, ip, 0, filesz, filesz, perm) < 0)
             goto bad;
     }
 
     iunlockput(ip);
     end_op();
-    ip = NULL;
+    ip = 0;
 
-    /* Allocate 2 stack pages above loaded segments */
-    uint32 stackbase = PGROUNDUP(end_addr);
+    /* Two stack pages above the loaded image. */
+    uint32 stackbase = PGROUNDUP_(end_addr);
     void *sp1 = kalloc();
     void *sp2 = kalloc();
     if (!sp1 || !sp2) {
@@ -540,74 +461,106 @@ static int sys_exec(const char *path, char **argv)
         if (sp2) kfree(sp2);
         goto bad;
     }
-    memset(sp1, 0, PAGE_SIZE);
-    memset(sp2, 0, PAGE_SIZE);
-    if (mappages(newpg, stackbase, PAGE_SIZE, (uintptr)sp1, perm) < 0)
-        goto bad;
-    if (mappages(newpg, stackbase + PAGE_SIZE, PAGE_SIZE, (uintptr)sp2, perm) < 0)
-        goto bad;
+    memset(sp1, 0, 4096);
+    memset(sp2, 0, 4096);
+    if (mappages(newpg, stackbase,        4096, V2P(sp1), perm) < 0) goto bad;
+    if (mappages(newpg, stackbase + 4096, 4096, V2P(sp2), perm) < 0) goto bad;
 
-    uint32 sp = stackbase + 2 * PAGE_SIZE;
-    uint32 newsz = end_addr - USER_BASE + 2 * PAGE_SIZE;
+    uint32 sp     = stackbase + 2 * 4096;
+    uint32 newsz  = end_addr - USER_BASE + 2 * 4096;
 
-    /*
-     * Set up argv on the stack.
-     */
+    /* Lay out arg strings + argv pointers on the user stack.
+       Build them in the kalloc'd backing pages, then translate to user
+       VAs when storing pointers. */
     uint32 vsp = sp;
     uint32 uargv[MAXARG + 1];
     for (int i = argc - 1; i >= 0; i--) {
         int len = strlen(kargv[i]) + 1;
         vsp -= len;
         uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= PAGE_SIZE) ?
-            (char *)sp2 + (phys_off - PAGE_SIZE) :
+        char *dst = (phys_off >= 4096) ?
+            (char *)sp2 + (phys_off - 4096) :
             (char *)sp1 + phys_off;
         memmove(dst, kargv[i], len);
         uargv[i] = vsp;
     }
+    vsp &= ~3u;       /* word align */
 
-    vsp &= ~7;  /* 8-byte align for ARM ABI */
-
-    /* Push argv[argc] = 0 */
+    /* argv[argc] = 0 */
     vsp -= 4;
     {
         uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= PAGE_SIZE) ?
-            (char *)sp2 + (phys_off - PAGE_SIZE) :
+        char *dst = (phys_off >= 4096) ?
+            (char *)sp2 + (phys_off - 4096) :
             (char *)sp1 + phys_off;
         *(uint32 *)dst = 0;
     }
-
     for (int i = argc - 1; i >= 0; i--) {
         vsp -= 4;
         uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= PAGE_SIZE) ?
-            (char *)sp2 + (phys_off - PAGE_SIZE) :
+        char *dst = (phys_off >= 4096) ?
+            (char *)sp2 + (phys_off - 4096) :
             (char *)sp1 + phys_off;
         *(uint32 *)dst = uargv[i];
     }
     uint32 argv_addr = vsp;
 
-    /* Switch to new address space, free old */
-    uint32 *oldpg = curproc->pagetable;
-    uint32 oldsz = curproc->sz;
-    curproc->pagetable = newpg;
-    curproc->sz = newsz;
+    /*
+     * cdecl entry: stack must look like
+     *   [esp+0] = return address (we use 0xFFFFFFFF as sentinel — _start
+     *             never returns)
+     *   [esp+4] = argc
+     *   [esp+8] = argv
+     */
+    vsp -= 4;
+    {
+        uint32 phys_off = vsp - stackbase;
+        char *dst = (phys_off >= 4096) ?
+            (char *)sp2 + (phys_off - 4096) :
+            (char *)sp1 + phys_off;
+        *(uint32 *)dst = argv_addr;
+    }
+    vsp -= 4;
+    {
+        uint32 phys_off = vsp - stackbase;
+        char *dst = (phys_off >= 4096) ?
+            (char *)sp2 + (phys_off - 4096) :
+            (char *)sp1 + phys_off;
+        *(uint32 *)dst = (uint32)argc;
+    }
+    vsp -= 4;
+    {
+        uint32 phys_off = vsp - stackbase;
+        char *dst = (phys_off >= 4096) ?
+            (char *)sp2 + (phys_off - 4096) :
+            (char *)sp1 + phys_off;
+        *(uint32 *)dst = 0xFFFFFFFFu;   /* fake return address */
+    }
 
-    curproc->tf->pc = entry_addr;
-    curproc->tf->sp_usr = vsp;
-    curproc->tf->r0 = argc;
-    curproc->tf->r1 = argv_addr;
-    curproc->tf->spsr = PSR_MODE_USR;
+    /* Switch address space, free the old. */
+    pde_t *oldpg = curproc->pgdir;
+    curproc->pgdir = newpg;
+    curproc->sz    = newsz;
 
-    switchuvm(newpg);
+    curproc->tf->eip     = entry_addr;
+    curproc->tf->useresp = vsp;
+    curproc->tf->cs      = (UCODE_SEL) | 3;
+    curproc->tf->ds      = (UDATA_SEL) | 3;
+    curproc->tf->es      = curproc->tf->ds;
+    curproc->tf->fs      = curproc->tf->ds;
+    curproc->tf->gs      = curproc->tf->ds;
+    curproc->tf->ss      = curproc->tf->ds;
+    curproc->tf->eflags  = FL_IF;
+
+    switchuvm(curproc);
 
     if (oldpg)
-        uvmfree(oldpg, oldsz);
+        uvmfree(oldpg, 0);
 
     return argc;
 
 bad:
+    if (newpg) uvmfree(newpg, 0);
     if (ip) {
         iunlockput(ip);
         end_op();
@@ -615,180 +568,119 @@ bad:
     return -1;
 }
 
-/* ---- Dispatcher ---- */
-
 void syscall(struct trapframe *tf)
 {
-    int num = tf->r7;
+    uint32 num = tf->eax;
 
     switch (num) {
     case SYS_exit:
-        exit(tf->r0);
+        exit((int)A0(tf));
         panic("exit returned");
         break;
     case SYS_fork:
-        tf->r0 = fork();
+        tf->eax = (uint32)fork();
         break;
     case SYS_wait:
-        tf->r0 = wait();
+        tf->eax = (uint32)wait();
         break;
     case SYS_wait2:
-        tf->r0 = wait2((int *)tf->r0);
+        tf->eax = (uint32)wait2((int *)A0(tf));
         break;
     case SYS_write:
-        tf->r0 = sys_write(tf->r0, (char *)tf->r1, tf->r2);
+        tf->eax = (uint32)sys_write((int)A0(tf), (char *)A1(tf), (int)A2(tf));
         break;
     case SYS_read:
-        tf->r0 = sys_read(tf->r0, (char *)tf->r1, tf->r2);
+        tf->eax = (uint32)sys_read((int)A0(tf), (char *)A1(tf), (int)A2(tf));
         break;
     case SYS_kill:
-        tf->r0 = sendsig(tf->r0, tf->r1);
+        tf->eax = (uint32)sendsig((int)A0(tf), (int)A1(tf));
         break;
     case SYS_exec:
-        tf->r0 = sys_exec((const char *)tf->r0, (char **)tf->r1);
+        tf->eax = (uint32)sys_exec((const char *)A0(tf), (char **)A1(tf));
         break;
     case SYS_getpid:
-        tf->r0 = curproc->pid;
+        tf->eax = (uint32)curproc->pid;
         break;
     case SYS_sbrk: {
         uint32 addr = USER_BASE + curproc->sz;
-        if (growproc((int)tf->r0) < 0)
-            tf->r0 = (uint32)-1;
+        if (growproc((int)A0(tf)) < 0)
+            tf->eax = (uint32)-1;
         else
-            tf->r0 = addr;  /* Return old break */
+            tf->eax = addr;
         break;
     }
     case SYS_open:
-        tf->r0 = sys_open((const char *)tf->r0, tf->r1);
+        tf->eax = (uint32)sys_open((const char *)A0(tf), (int)A1(tf));
         break;
     case SYS_close:
-        tf->r0 = sys_close(tf->r0);
+        tf->eax = (uint32)sys_close((int)A0(tf));
         break;
     case SYS_dup:
-        tf->r0 = sys_dup(tf->r0);
+        tf->eax = (uint32)sys_dup((int)A0(tf));
         break;
     case SYS_pipe:
-        tf->r0 = sys_pipe((int *)tf->r0);
+        tf->eax = (uint32)sys_pipe((int *)A0(tf));
         break;
     case SYS_fstat:
-        tf->r0 = sys_fstat(tf->r0, (struct stat *)tf->r1);
+        tf->eax = (uint32)sys_fstat((int)A0(tf), (struct stat *)A1(tf));
         break;
     case SYS_mknod:
-        tf->r0 = sys_mknod((const char *)tf->r0, tf->r1, tf->r2);
+        tf->eax = (uint32)sys_mknod((const char *)A0(tf), (int)A1(tf), (int)A2(tf));
         break;
     case SYS_mkdir:
-        tf->r0 = sys_mkdir((const char *)tf->r0);
+        tf->eax = (uint32)sys_mkdir((const char *)A0(tf));
         break;
     case SYS_chdir:
-        tf->r0 = sys_chdir((const char *)tf->r0);
+        tf->eax = (uint32)sys_chdir((const char *)A0(tf));
         break;
     case SYS_unlink:
-        tf->r0 = sys_unlink((const char *)tf->r0);
+        tf->eax = (uint32)sys_unlink((const char *)A0(tf));
         break;
     case SYS_link:
-        tf->r0 = sys_link((const char *)tf->r0, (const char *)tf->r1);
-        break;
-    case SYS_fbmap: {
-        /*
-         * Map the framebuffer into user space.
-         * Pick a VA above the current break, map physical FB pages there.
-         * Returns the user virtual address, or -1 on failure.
-         */
-        uint32 fb_pa = fb_get_phys_addr();
-        uint32 fb_sz = fb_get_size();
-        if (fb_pa == 0 || fb_sz == 0) {
-            tf->r0 = (uint32)-1;
-            break;
-        }
-        /* Place FB mapping at a fixed high address to avoid colliding with sbrk */
-        uint32 fb_va = 0xA0000000;
-        uint32 perm = L2_PAGE_AP(AP_FULL) | L2_PAGE_TEX(0) | L2_PAGE_B;
-        uint32 off;
-        for (off = 0; off < fb_sz; off += PAGE_SIZE) {
-            if (mappages(curproc->pagetable, fb_va + off, PAGE_SIZE,
-                         fb_pa + off, perm) < 0) {
-                tf->r0 = (uint32)-1;
-                break;
-            }
-        }
-        if (off >= fb_sz)
-            tf->r0 = fb_va;
-        break;
-    }
-    case SYS_fbinfo: {
-        struct fbinfo *uinfo = (struct fbinfo *)tf->r0;
-        if (uinfo == NULL) {
-            tf->r0 = (uint32)-1;
-            break;
-        }
-        fb_get_info(uinfo);
-        tf->r0 = 0;
-        break;
-    }
-    case SYS_fbflip:
-        fb_flip();
-        tf->r0 = 0;
+        tf->eax = (uint32)sys_link((const char *)A0(tf), (const char *)A1(tf));
         break;
     case SYS_lseek: {
-        int fd = tf->r0;
-        int offset = (int)tf->r1;
-        int whence = tf->r2;
-        if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == NULL) {
-            tf->r0 = (uint32)-1;
-            break;
+        int fd     = (int)A0(tf);
+        int offset = (int)A1(tf);
+        int whence = (int)A2(tf);
+        if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0) {
+            tf->eax = (uint32)-1; break;
         }
         struct file *f = curproc->ofile[fd];
-        if (f->type != FD_INODE) {
-            tf->r0 = (uint32)-1;
-            break;
-        }
+        if (f->type != FD_INODE) { tf->eax = (uint32)-1; break; }
         int newoff;
-        if (whence == 0)       newoff = offset;           /* SEEK_SET */
-        else if (whence == 1)  newoff = f->off + offset;  /* SEEK_CUR */
-        else if (whence == 2) {                            /* SEEK_END */
+        if      (whence == 0) newoff = offset;
+        else if (whence == 1) newoff = f->off + offset;
+        else if (whence == 2) {
             ilock(f->ip);
             newoff = f->ip->size + offset;
             iunlock(f->ip);
-        } else {
-            tf->r0 = (uint32)-1;
-            break;
-        }
-        if (newoff < 0) {
-            tf->r0 = (uint32)-1;
-            break;
-        }
-        f->off = newoff;
-        tf->r0 = newoff;
+        } else { tf->eax = (uint32)-1; break; }
+        if (newoff < 0) { tf->eax = (uint32)-1; break; }
+        f->off  = newoff;
+        tf->eax = (uint32)newoff;
         break;
     }
     case SYS_stat: {
-        const char *path = (const char *)tf->r0;
-        struct stat *st = (struct stat *)tf->r1;
+        const char  *path = (const char *)A0(tf);
+        struct stat *st   = (struct stat *)A1(tf);
         begin_op();
         struct inode *ip = namei(path);
-        if (ip == NULL) {
-            end_op();
-            tf->r0 = (uint32)-1;
-            break;
-        }
+        if (!ip) { end_op(); tf->eax = (uint32)-1; break; }
         ilock(ip);
         stati(ip, st);
         iunlockput(ip);
         end_op();
-        tf->r0 = 0;
+        tf->eax = 0;
         break;
     }
     case SYS_uptime:
-        tf->r0 = ticks;
+        tf->eax = ticks;
         break;
     case SYS_getcwd: {
-        /*
-         * Walk ".." from cwd to root, building the path in reverse.
-         * This is done entirely in the kernel using inode operations.
-         */
-        char *ubuf = (char *)tf->r0;
-        int size = (int)tf->r1;
-        if (size < 2) { tf->r0 = (uint32)-1; break; }
+        char *ubuf = (char *)A0(tf);
+        int size   = (int)A1(tf);
+        if (size < 2) { tf->eax = (uint32)-1; break; }
 
         char path[256];
         int pos = 255;
@@ -796,14 +688,10 @@ void syscall(struct trapframe *tf)
 
         begin_op();
         struct inode *cur = idup(curproc->cwd);
-
-        /* Walk up until we reach root (inum == ROOTINO) */
         while (cur->inum != ROOTINO) {
             ilock(cur);
-            struct inode *parent = dirlookup(cur, "..", NULL);
-            if (parent == NULL) { iunlock(cur); break; }
-
-            /* Find cur's name in parent */
+            struct inode *parent = dirlookup(cur, "..", 0);
+            if (!parent) { iunlock(cur); break; }
             ilock(parent);
             struct dirent de;
             char name[DIRSIZ + 1] = {0};
@@ -818,88 +706,112 @@ void syscall(struct trapframe *tf)
             iunlock(parent);
             iunlockput(cur);
             cur = parent;
-
-            /* Prepend "/name" */
             int nlen = strlen(name);
             pos -= nlen;
-            if (pos < 1) { iput(cur); end_op(); tf->r0 = (uint32)-1; break; }
+            if (pos < 1) { iput(cur); end_op(); tf->eax = (uint32)-1; break; }
             memmove(path + pos, name, nlen);
             path[--pos] = '/';
         }
-
         iput(cur);
         end_op();
-
         if (pos == 255)
-            path[--pos] = '/';  /* Root directory */
-
+            path[--pos] = '/';
         int plen = 256 - pos;
         if (plen > size) plen = size - 1;
         memmove(ubuf, path + pos, plen);
         ubuf[plen] = 0;
-        tf->r0 = (uint32)ubuf;
+        tf->eax = (uint32)ubuf;
         break;
     }
     case SYS_signal:
-        tf->r0 = (uint32)proc_signal(tf->r0, (sighandler_t)tf->r1);
+        tf->eax = (uint32)proc_signal((int)A0(tf), (sighandler_t)A1(tf));
         break;
     case SYS_sigret:
         sigreturn();
         break;
     case SYS_setclock:
-        setclock(tf->r0);
-        tf->r0 = 0;
+        setclock(A0(tf));
+        tf->eax = 0;
         break;
     case SYS_gettime:
-        tf->r0 = gettime();
+        tf->eax = gettime();
         break;
     case SYS_dup2: {
-        int oldfd = tf->r0;
-        int newfd = tf->r1;
-        if (oldfd < 0 || oldfd >= NOFILE || curproc->ofile[oldfd] == NULL ||
+        int oldfd = (int)A0(tf);
+        int newfd = (int)A1(tf);
+        if (oldfd < 0 || oldfd >= NOFILE || curproc->ofile[oldfd] == 0 ||
             newfd < 0 || newfd >= NOFILE) {
-            tf->r0 = (uint32)-1;
-            break;
+            tf->eax = (uint32)-1; break;
         }
-        if (oldfd == newfd) { tf->r0 = newfd; break; }
+        if (oldfd == newfd) { tf->eax = (uint32)newfd; break; }
         if (curproc->ofile[newfd])
             fileclose(curproc->ofile[newfd]);
         curproc->ofile[newfd] = filedup(curproc->ofile[oldfd]);
-        tf->r0 = newfd;
+        tf->eax = (uint32)newfd;
         break;
     }
-    case SYS_readraw: {
-        extern int console_readraw(void);
-        tf->r0 = console_readraw();
+    case SYS_readraw:
+        tf->eax = (uint32)console_readraw();
         break;
-    }
     case SYS_chmod: {
-        const char *path = (const char *)tf->r0;
-        uint16 mode = (uint16)tf->r1;
+        const char *path = (const char *)A0(tf);
+        uint16      mode = (uint16)A1(tf);
         begin_op();
         struct inode *ip = namei(path);
-        if (ip == NULL) {
-            end_op();
-            tf->r0 = (uint32)-1;
-            break;
-        }
+        if (!ip) { end_op(); tf->eax = (uint32)-1; break; }
         ilock(ip);
         ip->mode = mode & MODE_RWXALL;
         iupdate(ip);
         iunlockput(ip);
         end_op();
-        tf->r0 = 0;
+        tf->eax = 0;
         break;
     }
+    case SYS_fbmap: {
+        /* Map the LFB into the user's address space at a fixed VA above
+           the heap (well below KERNBASE). Returns user VA, or -1. */
+        uint32 fb_pa = fb_get_phys_addr();
+        uint32 fb_sz = fb_get_size();
+        if (fb_pa == 0 || fb_sz == 0) { tf->eax = (uint32)-1; break; }
+        uint32 fb_va = 0xA0000000;
+        uint32 mapped = 0;
+        uint32 off;
+        for (off = 0; off < fb_sz; off += 4096) {
+            if (mappages(curproc->pgdir, fb_va + off, 4096,
+                         fb_pa + off, PTE_W | PTE_U) < 0)
+                break;
+            mapped = off + 4096;
+        }
+        if (mapped < fb_sz) {
+            tf->eax = (uint32)-1;
+        } else {
+            tf->eax = fb_va;
+        }
+        break;
+    }
+    case SYS_fbinfo: {
+        struct fbinfo *uinfo = (struct fbinfo *)A0(tf);
+        if (!uinfo || !useraddr_ok((uint32)uinfo)) {
+            tf->eax = (uint32)-1;
+            break;
+        }
+        if (fb_get_phys_addr() == 0) { tf->eax = (uint32)-1; break; }
+        fb_get_info(uinfo);
+        tf->eax = 0;
+        break;
+    }
+    case SYS_fbflip:
+        fb_flip();
+        tf->eax = 0;
+        break;
     default:
-        printf("pid %d: unknown syscall %d\n", curproc->pid, num);
-        tf->r0 = -1;
+        printf("pid %d: unknown syscall %u\n", curproc->pid, num);
+        tf->eax = (uint32)-1;
         break;
     }
 
     if (curproc->killed)
         exit(-1);
 
-    /* Check for pending signals before returning to user mode */
     check_signals();
 }

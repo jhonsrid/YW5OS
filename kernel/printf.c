@@ -8,12 +8,29 @@
 #include "types.h"
 #include "uart.h"
 #include "printf.h"
+#include "fb.h"
 
-/* ARM variadic args — use built-in compiler support */
 typedef __builtin_va_list va_list;
 #define va_start(ap, last) __builtin_va_start(ap, last)
 #define va_arg(ap, type)   __builtin_va_arg(ap, type)
 #define va_end(ap)         __builtin_va_end(ap)
+
+/* Output one character to every kernel console: UART (always) and the
+   framebuffer text console (after fb_console_init has been called). */
+static void kputc(int c)
+{
+    uart_putc((char)c);
+    fb_putc(c);
+}
+
+static void kputs(const char *s)
+{
+    for (; *s; s++) {
+        if (*s == '\n')
+            kputc('\r');
+        kputc(*s);
+    }
+}
 
 static void print_uint(uint32 val, int base)
 {
@@ -21,7 +38,7 @@ static void print_uint(uint32 val, int base)
     int i = 0;
 
     if (val == 0) {
-        uart_putc('0');
+        kputc('0');
         return;
     }
 
@@ -32,13 +49,13 @@ static void print_uint(uint32 val, int base)
     }
 
     while (--i >= 0)
-        uart_putc(buf[i]);
+        kputc(buf[i]);
 }
 
 static void print_int(int32 val)
 {
     if (val < 0) {
-        uart_putc('-');
+        kputc('-');
         /* Handle INT_MIN carefully */
         print_uint((uint32)(-(val + 1)) + 1, 10);
     } else {
@@ -54,8 +71,8 @@ void printf(const char *fmt, ...)
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
             if (*fmt == '\n')
-                uart_putc('\r');
-            uart_putc(*fmt);
+                kputc('\r');
+            kputc(*fmt);
             continue;
         }
 
@@ -71,25 +88,25 @@ void printf(const char *fmt, ...)
             print_uint(va_arg(ap, uint32), 16);
             break;
         case 'p':
-            uart_puts("0x");
+            kputs("0x");
             print_uint(va_arg(ap, uint32), 16);
             break;
         case 's': {
             const char *s = va_arg(ap, const char *);
-            uart_puts(s ? s : "(null)");
+            kputs(s ? s : "(null)");
             break;
         }
         case 'c':
-            uart_putc((char)va_arg(ap, int));
+            kputc((char)va_arg(ap, int));
             break;
         case '%':
-            uart_putc('%');
+            kputc('%');
             break;
         case '\0':
             goto done;
         default:
-            uart_putc('%');
-            uart_putc(*fmt);
+            kputc('%');
+            kputc(*fmt);
             break;
         }
     }
@@ -99,7 +116,7 @@ done:
 
 void panic(const char *fmt, ...)
 {
-    uart_puts("PANIC: ");
+    kputs("PANIC: ");
 
     va_list ap;
     va_start(ap, fmt);
@@ -108,8 +125,8 @@ void panic(const char *fmt, ...)
     for (; *fmt; fmt++) {
         if (*fmt != '%') {
             if (*fmt == '\n')
-                uart_putc('\r');
-            uart_putc(*fmt);
+                kputc('\r');
+            kputc(*fmt);
             continue;
         }
         fmt++;
@@ -117,13 +134,13 @@ void panic(const char *fmt, ...)
         case 'd': print_int(va_arg(ap, int32)); break;
         case 'u': print_uint(va_arg(ap, uint32), 10); break;
         case 'x': print_uint(va_arg(ap, uint32), 16); break;
-        case 's': { const char *s = va_arg(ap, const char *); uart_puts(s ? s : "(null)"); break; }
-        default: uart_putc('%'); uart_putc(*fmt); break;
+        case 's': { const char *s = va_arg(ap, const char *); kputs(s ? s : "(null)"); break; }
+        default: kputc('%'); kputc(*fmt); break;
         }
     }
 
     va_end(ap);
-    uart_puts("\n");
+    kputs("\n");
 
     for (;;)
         ;

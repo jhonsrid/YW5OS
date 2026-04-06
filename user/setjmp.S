@@ -1,25 +1,43 @@
 /*
- * setjmp.S - setjmp/longjmp for ARM
+ * setjmp.S - setjmp/longjmp for i386
  *
- * jmp_buf layout (16 uint32s):
- *   [0]-[7]  = r4-r11 (callee-saved registers)
- *   [8]      = sp
- *   [9]      = lr (return address)
+ * jmp_buf layout (6 longs):
+ *   [0] ebx
+ *   [1] esi
+ *   [2] edi
+ *   [3] ebp
+ *   [4] esp (caller's, after popping our return address)
+ *   [5] eip (return address)
  */
+
+.text
 
 .globl setjmp
 setjmp:
-    /* r0 = jmp_buf */
-    stmia   r0, {r4-r11, sp, lr}
-    mov     r0, #0
-    bx      lr
+    movl    4(%esp), %eax           /* eax = &jmp_buf */
+    movl    %ebx,  0(%eax)
+    movl    %esi,  4(%eax)
+    movl    %edi,  8(%eax)
+    movl    %ebp, 12(%eax)
+    leal    4(%esp), %ecx           /* caller's esp = our esp + 4 */
+    movl    %ecx, 16(%eax)
+    movl    (%esp), %ecx            /* return address */
+    movl    %ecx, 20(%eax)
+    xorl    %eax, %eax              /* return 0 */
+    ret
 
 .globl longjmp
 longjmp:
-    /* r0 = jmp_buf, r1 = val */
-    ldmia   r0, {r4-r11, sp, lr}
-    mov     r0, r1
-    /* If val == 0, return 1 instead */
-    cmp     r0, #0
-    moveq   r0, #1
-    bx      lr
+    movl    4(%esp), %edx           /* edx = &jmp_buf */
+    movl    8(%esp), %eax           /* eax = val */
+    testl   %eax, %eax
+    jnz     1f
+    movl    $1, %eax                /* val 0 -> return 1 */
+1:
+    movl     0(%edx), %ebx
+    movl     4(%edx), %esi
+    movl     8(%edx), %edi
+    movl    12(%edx), %ebp
+    movl    16(%edx), %esp
+    movl    20(%edx), %ecx          /* return address */
+    jmp     *%ecx

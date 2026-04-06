@@ -202,8 +202,11 @@ parse_cmd(char *line, char **argv, int *argc, char **infile, char **outfile)
         s = skip_ws(s);
     }
 
-    if (*argc < MAXARGS)
-        argv[*argc] = NULL;
+    /* Always NULL-terminate argv, even if we hit MAXARGS. argv has
+       MAXARGS+1 slots, so this index is valid. */
+    if (*argc > MAXARGS)
+        *argc = MAXARGS;
+    argv[*argc] = NULL;
 
     return s;
 }
