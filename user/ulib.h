@@ -100,6 +100,8 @@ void  sigreturn(void);
 int   lseek(int fd, int offset, int whence);
 int   stat(const char *path, struct stat *st);
 int   uptime(void);
+unsigned int uptime_us(void);
+void  shutdown(void) __attribute__((noreturn));
 char  *getcwd(char *buf, int size);
 
 #define SEEK_SET 0

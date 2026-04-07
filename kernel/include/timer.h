@@ -4,6 +4,7 @@
 
 void timer_init(void);
 void timer_irq(void);
+uint32 uptime_us(void);
 
 extern volatile uint32 ticks;
 

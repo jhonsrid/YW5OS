@@ -111,5 +111,7 @@ struct trapframe {
 #define SYS_gettime  35
 #define SYS_dup2     36
 #define SYS_fbflip   37
+#define SYS_uptime_us 38
+#define SYS_shutdown 39
 
 void trap(struct trapframe *tf);

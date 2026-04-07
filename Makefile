@@ -47,6 +47,7 @@ USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
               user/_memtest user/_runtests \
               user/_beep user/_play \
               user/_gfxtest user/_bounce \
+              user/_shutdown \
               user/_tcc
 
 all: kernel.elf fs.img

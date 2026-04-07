@@ -11,8 +11,8 @@ static uint32 fb_w, fb_h, fb_pitch;
 static uint32 *fb0, *fb1;
 static int back;
 
-/* Approximate microsecond timer (10 ms granularity from uptime). */
-static uint32 usec(void) { return (uint32)uptime() * 10000; }
+/* Microsecond timer via the kernel PIT-counter latch. */
+static uint32 usec(void) { return uptime_us(); }
 
 static void putpixel(int x, int y, uint32 color)
 {

@@ -677,6 +677,28 @@ void syscall(struct trapframe *tf)
     case SYS_uptime:
         tf->eax = ticks;
         break;
+    case SYS_uptime_us:
+        tf->eax = uptime_us();
+        break;
+    case SYS_shutdown: {
+        /*
+         * ACPI S5 (soft-off). On QEMU, the PM1a control register lives
+         * at one of a couple of well-known I/O ports depending on the
+         * machine type and version. The shutdown sequence is to write
+         * SLP_EN | (SLP_TYP_S5 << 10) — for QEMU's emulated PIIX4 and
+         * Q35 chipsets, SLP_TYP_S5 = 0, so the value is just SLP_EN
+         * (= 0x2000). We try the common ports in order; the first one
+         * that's wired up powers the box off and we never return.
+         */
+        printf("shutdown: ACPI S5\n");
+        outw(0x604,  0x2000);   /* QEMU PIIX (modern, PMBA = 0x600)   */
+        outw(0xB004, 0x2000);   /* QEMU PIIX/Bochs (PMBA = 0xB000)     */
+        outw(0x4004, 0x3400);   /* very old QEMU                        */
+        /* If we got here, shutdown failed — halt forever. */
+        printf("shutdown: ACPI ports unresponsive, halting\n");
+        cli();
+        for (;;) hlt();
+    }
     case SYS_getcwd: {
         char *ubuf = (char *)A0(tf);
         int size   = (int)A1(tf);

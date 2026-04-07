@@ -58,6 +58,8 @@ SYSCALL5(dup2,     36)
 SYSCALL5(fbflip,   37)
 SYSCALL5(setclock, 34)
 SYSCALL5(gettime,  35)
+SYSCALL5(uptime_us, 38)
+SYSCALL5(shutdown,  39)
 SYSCALL5(signal,   29)
 SYSCALL5(sigreturn,30)
 
