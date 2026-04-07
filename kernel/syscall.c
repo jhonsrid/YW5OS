@@ -22,7 +22,7 @@
 #include "elf.h"
 #include "uart.h"
 #include "gdt.h"
-#include "fb.h"
+#include "bga.h"
 
 extern int console_readraw(void);
 
@@ -680,6 +680,48 @@ void syscall(struct trapframe *tf)
     case SYS_uptime_us:
         tf->eax = uptime_us();
         break;
+    case SYS_fbvsync: {
+        /*
+         * Frame-pacing wait. Two paths I tried first didn't work:
+         *
+         *   1. Polling the legacy VGA Input Status Register #1 bit 3
+         *      (port 0x3DA) for the vretrace edge — QEMU's std-vga
+         *      uses "dumb retrace" mode which just toggles the bit on
+         *      each read, returning at random times (±10 ms variance).
+         *
+         *   2. hlt-sleeping on PIT ticks to idle the CPU coarsely —
+         *      under TCG the timer-IRQ + scheduler-yield round trip
+         *      adds 5–20 ms of unpredictable overhead, so wakes were
+         *      arriving 10–30 ms late instead of the expected 10 ms.
+         *
+         * What works: a plain busy-spin on the in-kernel uptime_us(),
+         * which is just a function call (no syscall trap), so it
+         * iterates at sub-microsecond resolution. The flip happens at
+         * deterministic, evenly-spaced intervals — not phase-locked to
+         * the host display (which would need virtio-gpu) but at least
+         * jitter-free, which removes the tearing artefacts that were
+         * showing up as flicker on the moving ball.
+         */
+        static uint32 next_target;
+
+        /* Re-enable interrupts so the PIT can keep ticking — uptime_us
+           depends on `ticks` which is bumped by the IRQ handler, and
+           the monotonic clamp would otherwise pin uptime_us at the top
+           of the current period and the loop would spin forever. */
+        sti();
+
+        uint32 now = uptime_us();
+        if (next_target == 0 || (int32)(now - next_target) > 100000)
+            next_target = now;
+        next_target += 16667;             /* ~60 Hz */
+
+        while ((int32)(uptime_us() - next_target) < 0)
+            ;
+
+        cli();
+        tf->eax = 0;
+        break;
+    }
     case SYS_shutdown: {
         /*
          * ACPI S5 (soft-off). On QEMU, the PM1a control register lives
@@ -798,9 +840,13 @@ void syscall(struct trapframe *tf)
         uint32 fb_va = 0xA0000000;
         uint32 mapped = 0;
         uint32 off;
+        /* PCD: see comment in fb_console_init in bga.c — without
+           cache-disable, write-back caching of the LFB hides in-flight
+           sprite pixels from the host display thread until cache lines
+           evict, which shows up as flicker on moving content. */
         for (off = 0; off < fb_sz; off += 4096) {
             if (mappages(curproc->pgdir, fb_va + off, 4096,
-                         fb_pa + off, PTE_W | PTE_U) < 0)
+                         fb_pa + off, PTE_W | PTE_U | PTE_PCD) < 0)
                 break;
             mapped = off + 4096;
         }

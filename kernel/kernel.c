@@ -25,7 +25,7 @@
 #include "file.h"
 #include "log.h"
 #include "string.h"
-#include "fb.h"
+#include "bga.h"
 
 extern void ide_init(void);
 extern void binit(void);
@@ -78,7 +78,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     sb16_init();
     audioinit();
 
-    printf("fb_init...\n");
+    printf("bga_init...\n");
     fb_init_from_mbi(mb_info);
     fb_console_init();
 

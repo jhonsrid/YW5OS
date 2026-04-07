@@ -15,7 +15,7 @@
 #include "uart.h"
 #include "proc.h"
 #include "printf.h"
-#include "fb.h"
+#include "bga.h"
 
 #define INPUT_BUF 256
 #define BACKSPACE 0x08

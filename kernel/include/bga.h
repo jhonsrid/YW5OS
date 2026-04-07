@@ -1,5 +1,14 @@
 #pragma once
 
+/*
+ * Bochs Graphics Adapter (BGA) linear framebuffer interface.
+ *
+ * This is the kernel-side header for the BGA driver in bga.c. The
+ * function names retain the generic "fb_" prefix because the syscall
+ * layer (fbmap/fbinfo/fbflip) is implementation-agnostic and could be
+ * backed by something other than BGA in the future.
+ */
+
 #include "types.h"
 
 #define FB_WIDTH    640

@@ -32,7 +32,7 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
         $(K)/vm.o $(K)/kalloc.o $(K)/proc.o $(K)/syscall.o \
         $(K)/console.o $(K)/kbd.o \
         $(K)/spinlock.o $(K)/bio.o $(K)/log.o $(K)/fs.o $(K)/ide.o \
-        $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/fb.o $(K)/font8x16.o
+        $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/bga.o $(K)/font8x16.o
 
 USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
               -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
@@ -101,6 +101,10 @@ user/_%: user/%.o $(USER_COMMON) user/user.ld
 
 user/_%: user/%cmd.o $(USER_COMMON) user/user.ld
 	$(LD) $(LDFLAGS) -T user/user.ld -o $@ $(USER_COMMON) $<
+
+# bounce uses the reusable dirty-rect tracker
+user/_bounce: user/bounce.o user/dirty.o $(USER_COMMON) user/user.ld
+	$(LD) $(LDFLAGS) -T user/user.ld -o $@ $(USER_COMMON) user/dirty.o user/bounce.o
 
 # --- Test programs (source in tests/, binaries in user/) ---
 

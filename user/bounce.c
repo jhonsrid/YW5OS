@@ -1,8 +1,11 @@
 /*
- * bounce.c - Double-buffered bouncing ball animation with FPS counter
+ * bounce.c - Double-buffered bouncing ball animation with FPS counter,
+ *            procedurally-generated grid background, and tile-based
+ *            dirty-rect tracking (see dirty.h for the reusable bits).
  */
 
 #include "ulib.h"
+#include "dirty.h"
 
 typedef unsigned int uint32;
 
@@ -36,17 +39,6 @@ static void fillrect(int x, int y, int w, int h, uint32 color)
         for (int i = 0; i < w; i++)
             row[i] = color;
     }
-}
-
-/* Fast full-screen clear using memset (4 bytes per pixel, BG is constant) */
-static void clearscreen(uint32 color)
-{
-    /* memset works for solid colors where all bytes are same,
-       but for ARGB we need word fill */
-    uint32 *p = fb;
-    uint32 count = fb_h * (fb_pitch / 4);
-    for (uint32 i = 0; i < count; i++)
-        p[i] = color;
 }
 
 static void circle(int cx, int cy, int r, uint32 color)
@@ -99,6 +91,61 @@ static void drawnumber(int px, int py, int n, uint32 color)
 #define RED     0xFFFF0000
 #define CYAN    0xFF00FFFF
 #define BG      0xFF001030
+
+/* ---- Procedural background ----------------------------------------- *
+ *
+ * Vertical gradient (dark blue → black) overlaid with a 32-pixel grid
+ * and the static white border. Built once at startup into bg_buf, then
+ * blitted into the LFB on demand by the dirty-tile callback below.
+ */
+
+#define BG_TILE 32              /* tile size for both grid and dirty */
+
+static uint32 *bg_buf;          /* fb_w * fb_h packed RGBA            */
+static dirty_grid dirty;
+
+static void make_grid_bg(void)
+{
+    for (uint32 y = 0; y < fb_h; y++) {
+        /* Vertical gradient: dark blue at top fading to near-black at bottom. */
+        uint32 b = 0x60 - (y * 0x60) / fb_h;
+        uint32 g = 0x18 - (y * 0x18) / fb_h;
+        uint32 base = 0xFF000000 | (g << 8) | b;
+        for (uint32 x = 0; x < fb_w; x++) {
+            uint32 c = base;
+            /* Lighter grid lines on a 32-pixel pitch. */
+            if ((x % BG_TILE) == 0 || (y % BG_TILE) == 0)
+                c = 0xFF305080;
+            /* Static white border (2 px thick) baked into the bg. */
+            if (y < 2 || y >= fb_h - 2 || x < 2 || x >= fb_w - 2)
+                c = WHITE;
+            bg_buf[y * fb_w + x] = c;
+        }
+    }
+}
+
+/* Blit a tile-aligned rectangle of the background into the back buffer.
+   Coordinates are pixel-space; the dirty tracker always passes tile-
+   sized rects, but we clip just in case fb_w/fb_h aren't multiples. */
+static void blit_bg_tile(void *arg, int x, int y, int w, int h)
+{
+    uint32 *fb_dst = (uint32 *)arg;
+    int dst_stride = fb_pitch / 4;     /* pixels per row in the LFB     */
+    int src_stride = (int)fb_w;        /* bg_buf is packed              */
+
+    if (x < 0)             { w += x; x = 0; }
+    if (y < 0)             { h += y; y = 0; }
+    if (x + w > (int)fb_w)  w = fb_w - x;
+    if (y + h > (int)fb_h)  h = fb_h - y;
+    if (w <= 0 || h <= 0)   return;
+
+    for (int j = 0; j < h; j++) {
+        uint32 *dst_row = &fb_dst[(y + j) * dst_stride + x];
+        uint32 *src_row = &bg_buf[(y + j) * src_stride + x];
+        for (int i = 0; i < w; i++)
+            dst_row[i] = src_row[i];
+    }
+}
 
 /* --- Sound effects ---
  * /dev/audio is 48kHz 16-bit stereo. We pre-build two short, linearly-decaying
@@ -154,6 +201,19 @@ int main(int argc, char **argv)
     fb1 = fb + fb_h * stride;
     back = 0;
 
+    /* Build the procedural grid background and pre-paint both halves
+       of the LFB so the dirty tracker only ever has to repaint over
+       the previous frame's sprite footprints. */
+    bg_buf = malloc(fb_w * fb_h * sizeof(uint32));
+    if (!bg_buf) { printf("bounce: malloc bg failed\n"); exit(1); }
+    make_grid_bg();
+    /* Initial blit of both buffers. */
+    for (uint32 y = 0; y < fb_h; y++) {
+        memmove(&fb0[y * stride], &bg_buf[y * fb_w], fb_w * 4);
+        memmove(&fb1[y * stride], &bg_buf[y * fb_w], fb_w * 4);
+    }
+    dirty_init(&dirty, fb_w, fb_h, BG_TILE, 2);
+
     /* Ball physics with gravity, fixed-point (scale 256) for sub-pixel precision.
        Ball is large; gravity pulls down; bounces elastically off sides and bottom.
        Released from rest part-way down, so it never climbs above its release
@@ -178,32 +238,25 @@ int main(int argc, char **argv)
 
     printf("bounce: %dx%d, running forever\n", fb_w, fb_h);
 
-    uint32 frame_us = 16667;  /* 1000000 / 60 = 16667 microseconds per frame */
-
     for (;;) {
-        uint32 frame_start = usec();
-
         fb = back ? fb1 : fb0;
 
-        /* Clear */
-        clearscreen(BG);
+        /* 1. Restore tiles that this buffer dirtied in earlier frames. */
+        dirty_repaint(&dirty, back, blit_bg_tile, fb);
 
-        /* Border */
-        fillrect(0, 0, fb_w, 2, WHITE);
-        fillrect(0, fb_h - 2, fb_w, 2, WHITE);
-        fillrect(0, 0, 2, fb_h, WHITE);
-        fillrect(fb_w - 2, 0, 2, fb_h, WHITE);
-
-        /* Ball */
+        /* 2. Draw the ball into the (now-clean) buffer and mark its
+              footprint dirty for the next frame. */
         int bx = bx_s / 256;
         int by = by_s / 256;
         circle(bx, by, br, YELLOW);
         circle(bx, by, br - 3, RED);
         circle(bx, by, br - 10, YELLOW);
         circle(bx, by, br - 18, RED);
+        dirty_mark(&dirty, bx - br - 1, by - br - 1, 2 * br + 2, 2 * br + 2);
 
-        /* FPS counter */
+        /* 3. FPS counter — small fixed bbox in the top-left corner. */
         drawnumber(10, 10, fps, CYAN);
+        dirty_mark(&dirty, 10, 10, 4 * 12, 14);   /* up to 4 digits */
 
         /* Update ball: gravity + integration */
         dy_s += gravity;
@@ -230,13 +283,13 @@ int main(int argc, char **argv)
             playsfx(sfx_floor, SFX_FRAMES_FLOOR);
         }
 
+        /* Wait for the vretrace edge, then flip during the blanking
+           period — gives a tear-free 60 Hz lock with minimal CPU
+           (kernel hlt-sleeps most of each frame). */
+        fbvsync();
         fbflip();
         back = !back;
         frames++;
-
-        /* Precise 60fps lock: wait until frame_us elapsed since frame_start */
-        while (usec() - frame_start < frame_us)
-            ;
 
         /* FPS counter: update every second */
         if (usec() - last_sec_us >= 1000000) {

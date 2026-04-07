@@ -15,10 +15,12 @@
 #define USTACK_TOP USERTOP                    /* user stack starts here    */
 
 /* Page table flags (PDE/PTE) */
-#define PTE_P  0x001
-#define PTE_W  0x002
-#define PTE_U  0x004
-#define PTE_PS 0x080      /* Page size (4 MiB) when set in a PDE */
+#define PTE_P   0x001
+#define PTE_W   0x002
+#define PTE_U   0x004
+#define PTE_PWT 0x008     /* Page write-through                  */
+#define PTE_PCD 0x010     /* Page cache-disable                  */
+#define PTE_PS  0x080     /* Page size (4 MiB) when set in a PDE */
 
 /* Page directory / table indexing */
 #define PDX(va)  (((uint32)(va) >> 22) & 0x3FF)

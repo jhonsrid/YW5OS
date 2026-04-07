@@ -1,14 +1,24 @@
 /*
- * fb.c - Multiboot1-provided framebuffer (i386)
+ * bga.c - Bochs Graphics Adapter (BGA) linear framebuffer driver
  *
- * The kernel asks the multiboot loader for a 640x480x32 linear framebuffer
- * via the FB request fields in boot.S. The loader sets up the video mode
- * (Bochs/std-VGA in QEMU) and reports the result back through the multiboot
- * info struct, which kernel_main forwards to fb_init_from_mbi().
+ * Despite QEMU's misleading `-vga std` flag name, this driver does NOT
+ * talk to a legacy IBM VGA register set. It uses the Bochs Display
+ * Interface (BGA) registers at I/O ports 0x01CE/0x01CF — a non-VGA
+ * mode-set extension shared by Bochs, QEMU std-vga, and most VBE BIOSes
+ * — to program a 640x480x32 linear framebuffer. The LFB physical
+ * address is discovered via PCI BAR0 of the std-vga device
+ * (vendor 0x1234, device 0x1111).
  *
- * Step 9 minimum: just expose the front buffer to user space via fbmap()
- * and report its geometry via fbinfo(). No double buffering, no kernel
- * text-mode console on the FB — kernel printf still goes to UART.
+ * Two halves of the LFB are used as front and back buffers (BGA virtual
+ * height = 960). fb_flip() swaps them by reprogramming the BGA Y_OFFSET
+ * register — true hardware page flipping, no copies.
+ *
+ * On top of that we render a kernel text console using the 8x16 font
+ * from font8x16.c, so kernel printf appears on screen as well as on
+ * the UART.
+ *
+ * The exported syscall names (fbmap/fbinfo/fbflip) keep the generic
+ * "framebuffer" terminology to remain implementation-agnostic.
  */
 
 #include "types.h"
@@ -17,7 +27,7 @@
 #include "kalloc.h"
 #include "string.h"
 #include "printf.h"
-#include "fb.h"
+#include "bga.h"
 
 /* Multiboot1 info struct (only the fields we need). */
 #define MBI_FB_FLAG  (1u << 12)
@@ -153,14 +163,14 @@ int fb_init_from_mbi(uint32 mb_info_pa)
     /* Probe BGA: bochs IDs are 0xB0C0..0xB0C5 */
     uint16 bga_id = bga_read(VBE_DISPI_INDEX_ID);
     if ((bga_id & 0xFFF0) != 0xB0C0) {
-        printf("fb: BGA not present (id=0x%x)\n", bga_id);
+        printf("bga: BGA not present (id=0x%x)\n", bga_id);
         return -1;
     }
 
     /* Find the LFB on the PCI bus. */
     uint32 lfb = pci_find_stdvga_lfb();
     if (lfb == 0) {
-        printf("fb: stdvga PCI device not found\n");
+        printf("bga: stdvga PCI device not found\n");
         return -1;
     }
 
@@ -178,9 +188,17 @@ int fb_init_from_mbi(uint32 mb_info_pa)
     bga_write(VBE_DISPI_INDEX_VIRT_HEIGHT, 960);
     bga_write(VBE_DISPI_INDEX_ENABLE, VBE_DISPI_ENABLED | VBE_DISPI_LFB_ENABLED);
 
-    /* Reset offsets in case the ENABLE write zeros them. */
+    /*
+     * Reset offsets in case the ENABLE write zeros them. Y_OFFSET is
+     * initialised to fb_height (= 480) so that the SECOND half of the
+     * LFB is what's currently being scanned out. That makes the FIRST
+     * half (fb0 in the user's mapping) the initial back buffer, which
+     * matches the user-side convention `back = 0; fb = back ? fb1 : fb0`
+     * — the user immediately starts drawing into the non-displayed
+     * buffer with no tearing/flicker on the first frame.
+     */
     bga_write(8 /* X_OFFSET */, 0);
-    bga_write(9 /* Y_OFFSET */, 0);
+    bga_write(9 /* Y_OFFSET */, 480);
 
     fb_phys        = lfb;
     fb_width       = 640;
@@ -192,7 +210,7 @@ int fb_init_from_mbi(uint32 mb_info_pa)
     fb_back        = 0;
     fb_present     = 1;
 
-    printf("fb: BGA %d.%d, %ux%u (virt %ux%u) %u bpp, lfb @ pa=0x%x (%u KiB)\n",
+    printf("bga: rev %d.%d, %ux%u (virt %ux%u) %u bpp, lfb @ pa=0x%x (%u KiB)\n",
            (bga_id >> 4) & 0xF, bga_id & 0xF,
            fb_width, fb_height, fb_width, fb_height * 2, fb_bpp,
            fb_phys, fb_bytes_total / 1024);
@@ -253,14 +271,24 @@ extern pde_t *get_kpgdir(void);
 
 static uint32 *fb_kva_ptr;       /* fb_kva cast as a pixel array */
 
+/*
+ * The kernel text console writes to BOTH halves of the LFB so it stays
+ * visible regardless of which half is currently being scanned out (the
+ * user-mode page-flipping in bounce/gfxtest swaps which half the BGA
+ * displays). The first half is at fb_kva_ptr[0..fb_w*fb_h); the second
+ * half is at fb_kva_ptr[fb_w*fb_h..2*fb_w*fb_h).
+ */
+#define FB_BACK_OFFSET (fb_width * fb_height)
+
 static void fb_text_clear(void)
 {
     if (!fb_kva_ptr)
         return;
-    /* Clear the entire visible region (top half of the LFB). */
     uint32 npix = fb_width * fb_height;
-    for (uint32 i = 0; i < npix; i++)
-        fb_kva_ptr[i] = TEXT_BG;
+    for (uint32 i = 0; i < npix; i++) {
+        fb_kva_ptr[i]                  = TEXT_BG;
+        fb_kva_ptr[i + FB_BACK_OFFSET] = TEXT_BG;
+    }
     text_row = text_col = 0;
 }
 
@@ -273,9 +301,13 @@ static void fb_draw_glyph(uint32 cx, uint32 cy, unsigned char ch)
     uint32 py = cy * 16;
     for (int row = 0; row < 16; row++) {
         unsigned char bits = g[row];
-        uint32 *line = fb_kva_ptr + (py + row) * fb_width + px;
-        for (int col = 0; col < 8; col++)
-            line[col] = (bits & (0x80 >> col)) ? TEXT_FG : TEXT_BG;
+        uint32 *l0 = fb_kva_ptr                  + (py + row) * fb_width + px;
+        uint32 *l1 = fb_kva_ptr + FB_BACK_OFFSET + (py + row) * fb_width + px;
+        for (int col = 0; col < 8; col++) {
+            uint32 c = (bits & (0x80 >> col)) ? TEXT_FG : TEXT_BG;
+            l0[col] = c;
+            l1[col] = c;
+        }
     }
 }
 
@@ -283,15 +315,17 @@ static void fb_scroll(void)
 {
     if (!fb_kva_ptr)
         return;
-    /* Scroll up by 16 pixels (one text row). Move rows 1..text_rows-1
-       up by one and clear the last row. */
-    uint32 stride = fb_width;          /* 32-bit pixels per row */
-    uint32 row_pix = stride * 16;      /* pixels per text row   */
+    /* Scroll up by 16 pixels (one text row) in BOTH halves. */
+    uint32 stride = fb_width;
+    uint32 row_pix = stride * 16;
     uint32 visible = stride * fb_height;
-    for (uint32 i = 0; i < visible - row_pix; i++)
-        fb_kva_ptr[i] = fb_kva_ptr[i + row_pix];
-    for (uint32 i = visible - row_pix; i < visible; i++)
-        fb_kva_ptr[i] = TEXT_BG;
+    for (int half = 0; half < 2; half++) {
+        uint32 *base = fb_kva_ptr + half * FB_BACK_OFFSET;
+        for (uint32 i = 0; i < visible - row_pix; i++)
+            base[i] = base[i + row_pix];
+        for (uint32 i = visible - row_pix; i < visible; i++)
+            base[i] = TEXT_BG;
+    }
 }
 
 void fb_putc(int c)
@@ -343,10 +377,13 @@ void fb_console_init(void)
 
     /* Map fb_bytes_total bytes of LFB into the kernel half. The kernel
        half is shared by all proc pgdirs (setupkvm copies entries 768+),
-       so this mapping is visible everywhere. */
+       so this mapping is visible everywhere. PCD is set so writes go
+       straight to the device — without it, dirty cache lines from
+       overlapping sprite draws sit in L1/L2 and the host display thread
+       reads stale physical memory, causing flicker on moving content. */
     for (uint32 off = 0; off < fb_bytes_total; off += 4096) {
-        if (mappages(kpg, FB_KVA + off, 4096, fb_phys + off, PTE_W) < 0) {
-            printf("fb_console_init: mappages failed at 0x%x\n", FB_KVA + off);
+        if (mappages(kpg, FB_KVA + off, 4096, fb_phys + off, PTE_W | PTE_PCD) < 0) {
+            printf("bga_console_init: mappages failed at 0x%x\n", FB_KVA + off);
             return;
         }
     }
@@ -356,6 +393,6 @@ void fb_console_init(void)
     text_col   = text_row = 0;
 
     fb_text_clear();
-    printf("fb_console: %ux%u text cells, kva=0x%x\n",
+    printf("bga_console: %ux%u text cells, kva=0x%x\n",
            text_cols, text_rows, FB_KVA);
 }

@@ -110,6 +110,7 @@ char  *getcwd(char *buf, int size);
 void  *fbmap(void);
 int   fbinfo(void *info);
 int   fbflip(void);
+int   fbvsync(void);   /* block until next vretrace edge */
 
 /* Framebuffer info (matches kernel struct fbinfo) */
 struct fbinfo {
