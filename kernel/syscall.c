@@ -832,25 +832,13 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_fbmap: {
-        /* Map the LFB into the user's address space at a fixed VA above
-           the heap (well below KERNBASE). Returns user VA, or -1. */
-        uint32 fb_pa = fb_get_phys_addr();
-        uint32 fb_sz = fb_get_size();
-        if (fb_pa == 0 || fb_sz == 0) { tf->eax = (uint32)-1; break; }
+        /* Install the framebuffer mapping in the user's pgdir at a
+           fixed VA above the heap, well below KERNBASE. Returns user
+           VA, or -1. The hard work (BGA LFB vs. VBE RAM shadow,
+           caching attributes, etc.) lives in bga.c's fb_map_to_user. */
+        if (fb_get_phys_addr() == 0) { tf->eax = (uint32)-1; break; }
         uint32 fb_va = 0xA0000000;
-        uint32 mapped = 0;
-        uint32 off;
-        /* PCD: see comment in fb_console_init in bga.c — without
-           cache-disable, write-back caching of the LFB hides in-flight
-           sprite pixels from the host display thread until cache lines
-           evict, which shows up as flicker on moving content. */
-        for (off = 0; off < fb_sz; off += 4096) {
-            if (mappages(curproc->pgdir, fb_va + off, 4096,
-                         fb_pa + off, PTE_W | PTE_U | PTE_PCD) < 0)
-                break;
-            mapped = off + 4096;
-        }
-        if (mapped < fb_sz) {
+        if (fb_map_to_user(curproc->pgdir, fb_va) < 0) {
             tf->eax = (uint32)-1;
         } else {
             tf->eax = fb_va;

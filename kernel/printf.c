@@ -15,11 +15,19 @@ typedef __builtin_va_list va_list;
 #define va_arg(ap, type)   __builtin_va_arg(ap, type)
 #define va_end(ap)         __builtin_va_end(ap)
 
-/* Output one character to every kernel console: UART (always) and the
-   framebuffer text console (after fb_console_init has been called). */
+extern void vga_text_putc(int c);   /* vga_text.c — always works */
+
+/* Output one character to every kernel console:
+ *   - UART, for host-side capture (when 86Box COM1 is routed)
+ *   - VGA text mode at 0xB8000, guaranteed-on after BIOS POST
+ *   - Graphical framebuffer text console, after fb_console_init runs
+ * The VGA and framebuffer sinks are both no-ops early in boot (the
+ * VGA buffer is just live memory, and fb_putc guards on fb_kva_ptr),
+ * so calling all three from the first printf is safe. */
 static void kputc(int c)
 {
     uart_putc((char)c);
+    vga_text_putc(c);
     fb_putc(c);
 }
 

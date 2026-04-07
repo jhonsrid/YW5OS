@@ -32,7 +32,12 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
         $(K)/vm.o $(K)/kalloc.o $(K)/proc.o $(K)/syscall.o \
         $(K)/console.o $(K)/kbd.o \
         $(K)/spinlock.o $(K)/bio.o $(K)/log.o $(K)/fs.o $(K)/ide.o \
-        $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/bga.o $(K)/font8x16.o
+        $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/bga.o $(K)/vga_text.o $(K)/font8x16.o
+
+# Same object list but compiled into kernel-disk/ with FS_LBA_OFFSET=2048.
+# Used to build kernel-disk.elf, the variant that goes inside disk.img.
+KD      = kernel-disk
+KDOBJS  = $(patsubst $(K)/%.o,$(KD)/%.o,$(KOBJS))
 
 USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
               -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
@@ -50,7 +55,7 @@ USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
               user/_shutdown \
               user/_tcc
 
-all: kernel.elf fs.img
+all: kernel.elf fs.img disk.img
 
 # --- Filesystem image (host tool) ---
 
@@ -124,6 +129,102 @@ user/_tcc:
 kernel.elf: $(KOBJS) $(K)/kernel.ld
 	$(LD) $(LDFLAGS) -T $(K)/kernel.ld -o $@ $(KOBJS)
 
+# --- kernel-disk variant: same source, compiled with FS_LBA_OFFSET=2048 ---
+#
+# disk.img has the filesystem at sector 2048 (1 MiB in), so the kernel
+# baked into disk.img must add that offset to every block read. We
+# build into kernel-disk/ to keep object files separate from the
+# multiboot build.
+
+KDCFLAGS = $(CFLAGS) -DFS_LBA_OFFSET=2048
+
+$(KD):
+	@mkdir -p $(KD)
+
+$(KD)/%.o: $(K)/%.S | $(KD)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+$(KD)/%.o: $(K)/%.c | $(KD)
+	$(CC) $(KDCFLAGS) -c $< -o $@
+
+# initcode_embed.S references the same user/initcode.bin as the
+# multiboot build, so we just rebuild it under $(KD)/.
+$(KD)/initcode_embed.o: $(K)/initcode_embed.S user/initcode.bin | $(KD)
+	$(CC) $(ASFLAGS) -c $< -o $@
+
+kernel-disk.elf: $(KDOBJS) $(K)/kernel.ld
+	$(LD) $(LDFLAGS) -T $(K)/kernel.ld -o $@ $(KDOBJS)
+
+# --- Stage 1 + Stage 2 bootloader ------------------------------------
+
+BOOT       = boot
+BOOT_ASFLAGS = $(TARGET) -ffreestanding
+BOOT_CFLAGS  = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
+               -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
+               -mno-sse -mno-mmx -mno-sse2 -mno-80387 \
+               -Wall -Wextra -Wno-unused-parameter -Os -g \
+               -I$(K)/include
+
+$(BOOT)/boot1.o: $(BOOT)/boot1.S
+	$(CC) $(BOOT_ASFLAGS) -c $< -o $@
+
+$(BOOT)/boot2.o: $(BOOT)/boot2.S
+	$(CC) $(BOOT_ASFLAGS) -c $< -o $@
+
+$(BOOT)/bootmain.o: $(BOOT)/bootmain.c
+	$(CC) $(BOOT_CFLAGS) -c $< -o $@
+
+# boot1: link to 0x7C00, objcopy to raw, pad to exactly 510 bytes,
+# append the 0xAA55 boot signature → 512 bytes total.
+$(BOOT)/boot1.elf: $(BOOT)/boot1.o $(BOOT)/boot1.ld
+	$(LD) $(LDFLAGS) -T $(BOOT)/boot1.ld -o $@ $(BOOT)/boot1.o
+
+$(BOOT)/boot1.bin: $(BOOT)/boot1.elf
+	$(OBJCOPY) -O binary $< $@.tmp
+	@sz=$$(wc -c < $@.tmp); \
+	if [ $$sz -gt 510 ]; then \
+	  echo "boot1.bin too big: $$sz > 510 bytes"; rm -f $@.tmp; exit 1; \
+	fi; \
+	dd if=/dev/zero of=$@ bs=1 count=512 status=none; \
+	dd if=$@.tmp of=$@ conv=notrunc status=none; \
+	printf '\x55\xAA' | dd of=$@ bs=1 seek=510 count=2 conv=notrunc status=none; \
+	rm -f $@.tmp
+
+# boot2: link to 0x7E00 with boot2.o forced first so its _start is at
+# the beginning. objcopy to raw. Cap at 32*512 = 16 KiB (boot1 reads
+# exactly 32 sectors).
+$(BOOT)/boot2.elf: $(BOOT)/boot2.o $(BOOT)/bootmain.o $(BOOT)/boot2.ld
+	$(LD) $(LDFLAGS) -T $(BOOT)/boot2.ld -o $@ $(BOOT)/boot2.o $(BOOT)/bootmain.o
+
+$(BOOT)/boot2.bin: $(BOOT)/boot2.elf
+	$(OBJCOPY) -O binary $< $@
+	@sz=$$(wc -c < $@); \
+	if [ $$sz -gt 16384 ]; then \
+	  echo "boot2.bin too big: $$sz > 16384 bytes"; exit 1; \
+	fi
+
+# --- Disk image -------------------------------------------------------
+#
+# Layout (512-byte sectors):
+#   sector 0           boot1.bin (MBR + signature)
+#   sectors 1..63      boot2.bin (stage 2: real-mode prelude + bootmain)
+#   sectors 64..2047   kernel-disk.elf (raw ELF; bootmain parses it)
+#   sectors 2048..     fs.img (filesystem image, FS_LBA_OFFSET=2048)
+#
+# Total image size = 64 MiB (sparse).
+
+disk.img: $(BOOT)/boot1.bin $(BOOT)/boot2.bin kernel-disk.elf fs.img
+	@dd if=/dev/zero of=$@ bs=1m count=64 status=none
+	dd if=$(BOOT)/boot1.bin of=$@ conv=notrunc status=none
+	dd if=$(BOOT)/boot2.bin of=$@ conv=notrunc bs=512 seek=1 status=none
+	dd if=kernel-disk.elf  of=$@ conv=notrunc bs=512 seek=64 status=none
+	dd if=fs.img           of=$@ conv=notrunc bs=512 seek=2048 status=none
+	@ksz=$$(wc -c < kernel-disk.elf); \
+	echo "disk.img: kernel-disk.elf is $$ksz bytes ($$(( ($$ksz + 511) / 512 )) sectors), must fit in (2048-64)=1984 sectors"; \
+	if [ $$(( ($$ksz + 511) / 512 )) -gt 1984 ]; then \
+	  echo "kernel-disk.elf too big to fit before fs.img"; exit 1; \
+	fi
+
 # --- QEMU ---
 
 QEMU   = qemu-system-i386
@@ -131,18 +232,42 @@ QFLAGS = -machine pc -vga std -serial stdio -no-reboot \
          -drive file=fs.img,format=raw,if=ide,index=0,media=disk \
          -device sb16,audiodev=snd -audiodev coreaudio,id=snd
 
+# Multiboot path: -kernel loads the ELF directly, fs.img is the disk.
 run: kernel.elf fs.img
 	$(QEMU) $(QFLAGS) -kernel kernel.elf
 
 debug: kernel.elf fs.img
 	$(QEMU) $(QFLAGS) -kernel kernel.elf -S -gdb tcp::1234
 
+# Disk-image path: BIOS boots boot1 from disk.img, no -kernel.
+QFLAGS_DISK = -machine pc -vga std -serial stdio -no-reboot \
+              -drive file=disk.img,format=raw,if=ide,index=0,media=disk \
+              -device sb16,audiodev=snd -audiodev coreaudio,id=snd
+
+run-disk: disk.img
+	$(QEMU) $(QFLAGS_DISK)
+
+debug-disk: disk.img
+	$(QEMU) $(QFLAGS_DISK) -S -gdb tcp::1234
+
+# 86Box has no command-line "boot this image" interface — its config
+# lives in nvr/<machine>.cfg. We just print where the disk image is.
+run-86box: disk.img
+	@echo "Point 86Box at: $(PWD)/disk.img"
+	@echo "Suggested machine: Socket 7 / Pentium / PIIX4"
+	@echo "  HDD: primary master, file=$(PWD)/disk.img"
+	@echo "  Sound: SB16 base 0x220 IRQ 5 DMA 1 HDMA 5"
+	@echo "  Serial: COM1 → host file or TCP for kernel printf"
+
 clean:
 	rm -f $(K)/*.o kernel.elf
+	rm -rf $(KD) kernel-disk.elf
+	rm -f $(BOOT)/*.o $(BOOT)/*.elf $(BOOT)/*.bin
+	rm -f disk.img
 	rm -f user/*.o user/*.elf user/*.bin
 	rm -f $(filter-out user/_tcc,$(wildcard user/_*))
 	rm -f tests/*.o
 	rm -f mkfs fs.img
 	@echo "(user/_tcc preserved — rebuild with ./build-tcc.sh)"
 
-.PHONY: all run debug clean
+.PHONY: all run debug run-disk debug-disk run-86box clean

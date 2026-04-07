@@ -63,15 +63,52 @@ struct mb_info {
     uint8  color_info[6];
 } __attribute__((packed));
 
+/*
+ * Two framebuffer modes are supported at runtime:
+ *
+ *   FB_MODE_BGA  — QEMU multiboot path. BGA's virtual-height trick
+ *                  gives us two screen-sized buffers in the LFB
+ *                  itself, so double-buffering is hardware
+ *                  page-flipping (reprogram Y_OFFSET). User-mapped
+ *                  region IS the LFB. PCD-cached to the device.
+ *
+ *   FB_MODE_VBE  — disk-image / 86Box path. The VBE-set LFB is
+ *                  a single hardware buffer; we emulate double-
+ *                  buffering in software by allocating a two-screen
+ *                  shadow buffer out of regular RAM (cached, fast to
+ *                  draw into) and memcpy'ing the active half into
+ *                  the LFB on every fb_flip(). The user sees exactly
+ *                  the same API as FB_MODE_BGA.
+ */
+enum fb_mode {
+    FB_MODE_NONE = 0,
+    FB_MODE_BGA,
+    FB_MODE_VBE,
+};
+
+static enum fb_mode fb_mode;
 static int      fb_present;
 static uint32   fb_phys;
 static uint32   fb_pitch;
 static uint32   fb_width;
 static uint32   fb_height;
 static uint32   fb_bpp;
-static uint32   fb_bytes;        /* one buffer (visible region)        */
-static uint32   fb_bytes_total;  /* full LFB region (front + back)     */
+static uint32   fb_bytes;        /* one screen (visible region)        */
+static uint32   fb_bytes_total;  /* total user-mappable region         */
 static int      fb_back;         /* current back-buffer index (0 or 1) */
+
+/* FB_MODE_VBE shadow buffer. Array of per-page kernel VAs returned by
+   kalloc(), covering fb_bytes_total bytes. Pages may be physically
+   non-contiguous — fine, we map them one-by-one into user space. */
+#define FB_SHADOW_MAX_PAGES 1024      /* up to 4 MiB of shadow = 1024x1024x32 x2 */
+static void    *fb_shadow[FB_SHADOW_MAX_PAGES];
+static uint32   fb_shadow_npages;
+
+/* Kernel-side LFB mapping — filled in by fb_console_init, used by
+   both the text console (both modes) and fb_flip's shadow→LFB copy
+   (VBE mode). Declared here so fb_flip/fb_map_to_user can reference
+   it before the text-console block below. */
+static uint32 *fb_kva_ptr;
 
 /* Kernel-side text console state — writes glyphs from font8x16 into the
    FRONT buffer of the LFB. Coordinates are in character cells. */
@@ -155,10 +192,70 @@ static uint32 pci_find_stdvga_lfb(void)
     return 0;
 }
 
-int fb_init_from_mbi(uint32 mb_info_pa)
+int fb_init_from_bootinfo(struct boot_info *bi)
 {
-    (void)mb_info_pa;            /* QEMU's mb loader doesn't honor FB req */
     fb_present = 0;
+    fb_mode    = FB_MODE_NONE;
+
+    /*
+     * Path A: the loader (e.g. stage2 on the disk-image / 86Box path)
+     * already mode-set the framebuffer via VBE int 10h and handed us
+     * the LFB phys + dimensions in boot_info. We allocate a two-
+     * screen shadow buffer out of kernel RAM and will memcpy the
+     * user's "back half" into the LFB on every fb_flip().
+     */
+    if (bi && bi->fb_phys != 0) {
+        fb_phys   = bi->fb_phys;
+        fb_width  = bi->fb_width;
+        fb_height = bi->fb_height;
+        fb_bpp    = bi->fb_bpp;
+        fb_pitch  = bi->fb_pitch;
+        fb_bytes  = fb_pitch * fb_height;
+
+        /* Allocate the shadow buffer — two screens, page-by-page.
+           Writes to it are cached/fast; the LFB is only touched in
+           fb_flip(). We require pitch*height to be a multiple of 4096
+           so each half is page-aligned in the user mapping — the
+           current 640x480x32 target gives pitch=2560, bytes=1228800,
+           exactly 300 pages per half, so this holds trivially. */
+        if ((fb_bytes % 4096) != 0) {
+            printf("bga: VBE fb_bytes=%u not page-aligned, refusing\n",
+                   fb_bytes);
+            return -1;
+        }
+        fb_bytes_total   = fb_bytes * 2;
+        fb_shadow_npages = fb_bytes_total / 4096;
+        if (fb_shadow_npages > FB_SHADOW_MAX_PAGES) {
+            printf("bga: VBE shadow needs %u pages > cap %u\n",
+                   fb_shadow_npages, FB_SHADOW_MAX_PAGES);
+            return -1;
+        }
+        for (uint32 i = 0; i < fb_shadow_npages; i++) {
+            void *p = kalloc();
+            if (!p) {
+                printf("bga: VBE shadow alloc failed at page %u\n", i);
+                /* Free what we already grabbed, to be tidy. */
+                while (i-- > 0) kfree(fb_shadow[i]);
+                fb_shadow_npages = 0;
+                return -1;
+            }
+            memset(p, 0, 4096);
+            fb_shadow[i] = p;
+        }
+
+        fb_back    = 0;
+        fb_present = 1;
+        fb_mode    = FB_MODE_VBE;
+        printf("bga: VBE fb %ux%u %u bpp pitch=%u @ pa=0x%x, shadow %u pages (%u KiB)\n",
+               fb_width, fb_height, fb_bpp, fb_pitch, fb_phys,
+               fb_shadow_npages, (fb_shadow_npages * 4096) / 1024);
+        return 0;
+    }
+
+    /*
+     * Path B (legacy / QEMU multiboot path): no loader-supplied fb,
+     * probe the Bochs Graphics Adapter ourselves and program it.
+     */
 
     /* Probe BGA: bochs IDs are 0xB0C0..0xB0C5 */
     uint16 bga_id = bga_read(VBE_DISPI_INDEX_ID);
@@ -209,6 +306,7 @@ int fb_init_from_mbi(uint32 mb_info_pa)
     fb_bytes_total = fb_bytes * 2;
     fb_back        = 0;
     fb_present     = 1;
+    fb_mode        = FB_MODE_BGA;
 
     printf("bga: rev %d.%d, %ux%u (virt %ux%u) %u bpp, lfb @ pa=0x%x (%u KiB)\n",
            (bga_id >> 4) & 0xF, bga_id & 0xF,
@@ -237,16 +335,88 @@ void fb_get_info(struct fbinfo *info)
 int  fb_init(void)  { return fb_present ? 0 : -1; }
 
 /*
- * fb_flip - swap the two halves of the LFB by re-programming the BGA
- * Y_OFFSET. After calling, the half that was being scanned out becomes
- * the new "back" half (free for the user to draw into).
+ * fb_flip - advance to the next buffer.
+ *
+ * BGA path: reprogram Y_OFFSET. Hardware page flip, no copying. The
+ *           half that was being scanned out becomes the new back.
+ *
+ * VBE path: memcpy the shadow half the user just finished drawing
+ *           into the LFB. The LFB is uncached (PCD) so every store
+ *           hits device memory immediately. After the copy, flip the
+ *           back index so the next frame's user draw lands in the
+ *           other shadow half.
+ *
+ * Convention (shared with fb_init): fb_back == 0 on entry means the
+ * user has just drawn into shadow[0] (the first half of the mapped
+ * region, matching bounce.c's `fb0`). We copy that half, then toggle.
  */
 void fb_flip(void)
 {
     if (!fb_present)
         return;
-    fb_back ^= 1;
-    bga_write(9 /* Y_OFFSET */, fb_back ? 0 : fb_height);
+
+    if (fb_mode == FB_MODE_BGA) {
+        fb_back ^= 1;
+        bga_write(9 /* Y_OFFSET */, fb_back ? 0 : fb_height);
+        return;
+    }
+
+    if (fb_mode == FB_MODE_VBE && fb_kva_ptr) {
+        /* Shadow layout:
+             fb_shadow[0..pages_per_half)            = shadow[0] (fb0)
+             fb_shadow[pages_per_half..2*pph)        = shadow[1] (fb1)
+           memcpy the pages for the "just-drawn" half into the LFB. */
+        uint32 pph       = fb_shadow_npages / 2;
+        uint32 src_start = (fb_back == 0) ? 0 : pph;
+        uint8 *dst       = (uint8 *)fb_kva_ptr;
+        for (uint32 i = 0; i < pph; i++)
+            memmove(dst + i * 4096, fb_shadow[src_start + i], 4096);
+        fb_back ^= 1;
+        return;
+    }
+}
+
+/*
+ * fb_map_to_user - install the user's framebuffer mapping in pgdir.
+ *
+ * BGA path: maps fb_bytes_total bytes of the LFB (physically
+ *           contiguous) into pgdir at `user_va`, PCD-cached. The user
+ *           sees two screen halves directly in device memory; user
+ *           draws there and the fb_flip syscall is a no-copy Y_OFFSET
+ *           reprogram.
+ *
+ * VBE path: maps the two-screen shadow buffer (RAM, possibly non-
+ *           contiguous) into pgdir at `user_va`, regular cached
+ *           memory so draws are fast. fb_flip does the RAM->LFB copy.
+ *
+ * Returns 0 on success, -1 on failure.
+ */
+int fb_map_to_user(pde_t *pgdir, uint32 user_va)
+{
+    if (!fb_present)
+        return -1;
+
+    if (fb_mode == FB_MODE_BGA) {
+        for (uint32 off = 0; off < fb_bytes_total; off += 4096) {
+            if (mappages(pgdir, user_va + off, 4096,
+                         fb_phys + off,
+                         PTE_W | PTE_U | PTE_PCD) < 0)
+                return -1;
+        }
+        return 0;
+    }
+
+    if (fb_mode == FB_MODE_VBE) {
+        for (uint32 i = 0; i < fb_shadow_npages; i++) {
+            uint32 pa = V2P((uint32)fb_shadow[i]);
+            if (mappages(pgdir, user_va + i * 4096, 4096,
+                         pa, PTE_W | PTE_U) < 0)
+                return -1;
+        }
+        return 0;
+    }
+
+    return -1;
 }
 
 /* ---------- Kernel text console on the framebuffer ---------- *
@@ -269,25 +439,50 @@ extern int   mappages(pde_t *pgdir, uint32 va, uint32 sz, uint32 pa, uint32 perm
 /* The kernel page directory is internal to vm.c. Provide an accessor. */
 extern pde_t *get_kpgdir(void);
 
-static uint32 *fb_kva_ptr;       /* fb_kva cast as a pixel array */
+/* fb_kva_ptr is declared near the top of the file so fb_flip and
+   fb_map_to_user can use it. fb_console_init assigns it below. */
 
 /*
- * The kernel text console writes to BOTH halves of the LFB so it stays
- * visible regardless of which half is currently being scanned out (the
- * user-mode page-flipping in bounce/gfxtest swaps which half the BGA
- * displays). The first half is at fb_kva_ptr[0..fb_w*fb_h); the second
- * half is at fb_kva_ptr[fb_w*fb_h..2*fb_w*fb_h).
+ * Text console layout:
+ *
+ *   - BGA mode: there are TWO buffers in the LFB (virt height 960).
+ *     We write glyphs into both halves so the console stays visible
+ *     regardless of which half the graphics-mode page-flipper is
+ *     currently showing. "Second half" lives at byte offset
+ *     fb_bytes == fb_pitch * fb_height.
+ *
+ *   - VBE mode: there is ONE hardware buffer, and the (separate)
+ *     shadow buffer never shows kernel text — the graphics programs
+ *     will overwrite the whole screen anyway. So we only write to
+ *     the first half. FB_BACK_BYTE_OFFSET is 0 in this case.
+ *
+ * Everything is now indexed via `fb_pitch` (bytes per scanline) so
+ * that VBE modes with padded scanlines (pitch != width*4) render
+ * correctly. `pix_row(y)` returns a uint32* pointing at the start of
+ * scanline `y` in the first half.
  */
-#define FB_BACK_OFFSET (fb_width * fb_height)
+static inline uint32 fb_back_byte_offset(void)
+{
+    return (fb_mode == FB_MODE_BGA) ? fb_bytes : 0;
+}
+
+static inline uint32 *fb_pix_row(uint32 half_byte_off, uint32 y)
+{
+    return (uint32 *)((uint8 *)fb_kva_ptr + half_byte_off + y * fb_pitch);
+}
 
 static void fb_text_clear(void)
 {
     if (!fb_kva_ptr)
         return;
-    uint32 npix = fb_width * fb_height;
-    for (uint32 i = 0; i < npix; i++) {
-        fb_kva_ptr[i]                  = TEXT_BG;
-        fb_kva_ptr[i + FB_BACK_OFFSET] = TEXT_BG;
+    uint32 back_off = fb_back_byte_offset();
+    for (uint32 y = 0; y < fb_height; y++) {
+        uint32 *row0 = fb_pix_row(0,        y);
+        uint32 *row1 = back_off ? fb_pix_row(back_off, y) : 0;
+        for (uint32 x = 0; x < fb_width; x++) {
+            row0[x] = TEXT_BG;
+            if (row1) row1[x] = TEXT_BG;
+        }
     }
     text_row = text_col = 0;
 }
@@ -299,14 +494,15 @@ static void fb_draw_glyph(uint32 cx, uint32 cy, unsigned char ch)
     const unsigned char *g = font8x16[ch];
     uint32 px = cx * 8;
     uint32 py = cy * 16;
+    uint32 back_off = fb_back_byte_offset();
     for (int row = 0; row < 16; row++) {
         unsigned char bits = g[row];
-        uint32 *l0 = fb_kva_ptr                  + (py + row) * fb_width + px;
-        uint32 *l1 = fb_kva_ptr + FB_BACK_OFFSET + (py + row) * fb_width + px;
+        uint32 *l0 = fb_pix_row(0, py + row) + px;
+        uint32 *l1 = back_off ? fb_pix_row(back_off, py + row) + px : 0;
         for (int col = 0; col < 8; col++) {
             uint32 c = (bits & (0x80 >> col)) ? TEXT_FG : TEXT_BG;
             l0[col] = c;
-            l1[col] = c;
+            if (l1) l1[col] = c;
         }
     }
 }
@@ -315,16 +511,24 @@ static void fb_scroll(void)
 {
     if (!fb_kva_ptr)
         return;
-    /* Scroll up by 16 pixels (one text row) in BOTH halves. */
-    uint32 stride = fb_width;
-    uint32 row_pix = stride * 16;
-    uint32 visible = stride * fb_height;
-    for (int half = 0; half < 2; half++) {
-        uint32 *base = fb_kva_ptr + half * FB_BACK_OFFSET;
-        for (uint32 i = 0; i < visible - row_pix; i++)
-            base[i] = base[i + row_pix];
-        for (uint32 i = visible - row_pix; i < visible; i++)
-            base[i] = TEXT_BG;
+    /* Scroll up by 16 scanlines (one text row) in every live half.
+       We move scanline [16..fb_height) to [0..fb_height-16), then
+       blank the last 16 scanlines. Using fb_pitch everywhere keeps
+       us correct on VBE cards that pad scanlines. */
+    uint32 back_off = fb_back_byte_offset();
+    for (int half = 0; half < (back_off ? 2 : 1); half++) {
+        uint32 base_off = half ? back_off : 0;
+        for (uint32 y = 0; y + 16 < fb_height; y++) {
+            uint32 *dst = fb_pix_row(base_off, y);
+            uint32 *src = fb_pix_row(base_off, y + 16);
+            for (uint32 x = 0; x < fb_width; x++)
+                dst[x] = src[x];
+        }
+        for (uint32 y = (fb_height >= 16 ? fb_height - 16 : 0); y < fb_height; y++) {
+            uint32 *dst = fb_pix_row(base_off, y);
+            for (uint32 x = 0; x < fb_width; x++)
+                dst[x] = TEXT_BG;
+        }
     }
 }
 
@@ -375,13 +579,20 @@ void fb_console_init(void)
     if (!kpg)
         return;
 
-    /* Map fb_bytes_total bytes of LFB into the kernel half. The kernel
-       half is shared by all proc pgdirs (setupkvm copies entries 768+),
-       so this mapping is visible everywhere. PCD is set so writes go
-       straight to the device — without it, dirty cache lines from
-       overlapping sprite draws sit in L1/L2 and the host display thread
-       reads stale physical memory, causing flicker on moving content. */
-    for (uint32 off = 0; off < fb_bytes_total; off += 4096) {
+    /* Map the LFB into the kernel half. The kernel half is shared by
+       all proc pgdirs (setupkvm copies entries 768+), so this mapping
+       is visible everywhere. PCD is set so writes go straight to the
+       device — without it, dirty cache lines from overlapping sprite
+       draws sit in L1/L2 and the host display thread reads stale
+       physical memory, causing flicker on moving content.
+
+       BGA mode maps both halves (fb_bytes_total = 2*fb_bytes) because
+       the text console writes to both, and the BGA user-mapping is
+       direct to the LFB. VBE mode only maps the single hardware
+       screen — the shadow buffer is the user-visible region and
+       doesn't need a kernel mapping beyond the kalloc direct map. */
+    uint32 map_bytes = (fb_mode == FB_MODE_BGA) ? fb_bytes_total : fb_bytes;
+    for (uint32 off = 0; off < map_bytes; off += 4096) {
         if (mappages(kpg, FB_KVA + off, 4096, fb_phys + off, PTE_W | PTE_PCD) < 0) {
             printf("bga_console_init: mappages failed at 0x%x\n", FB_KVA + off);
             return;

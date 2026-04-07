@@ -60,22 +60,29 @@ void *kalloc(void)
     return (void *)fp;
 }
 
-void kinit(void)
+void kinit(uint32 phys_top)
 {
     kmem.freelist = NULL;
     kmem.nfree = 0;
 
-    /* Free all pages from the first page after the kernel up to the top
-       of physical RAM. We work in kernel virtual addresses; the high-half
+    /* Clamp phys_top to what the kernel-half PSE mapping actually
+       covers. Handing out pages above PHYSTOP would return VAs
+       outside the kernel's mapped region and fault on first use. */
+    if (phys_top > PHYSTOP)
+        phys_top = PHYSTOP;
+
+    /* Free all pages from the first page after the kernel image up
+       to phys_top. We work in kernel virtual addresses; the high-half
        window covers all of [0, PHYSTOP). */
     uint32 start = PGROUNDUP((uint32)__end);
-    uint32 end   = (uint32)P2V(PHYSTOP);
+    uint32 end   = (uint32)P2V(phys_top);
 
     for (uint32 a = start; a + PAGE_SIZE <= end; a += PAGE_SIZE)
         kfree((void *)a);
 
-    printf("kinit: %u free pages (%u MB)\n",
-           kmem.nfree, (kmem.nfree * PAGE_SIZE) / (1024 * 1024));
+    printf("kinit: %u free pages (%u MB), phys_top=0x%x\n",
+           kmem.nfree, (kmem.nfree * PAGE_SIZE) / (1024 * 1024),
+           phys_top);
 }
 
 uint32 kmem_free_pages(void)

@@ -29,28 +29,28 @@ static struct {
     int    rawmode;
 } cons;
 
+extern void vga_text_putc(int c);   /* kernel/vga_text.c */
+
 static void consputc(int c)
 {
     if (c == BACKSPACE) {
         uart_putc('\b'); uart_putc(' '); uart_putc('\b');
+        vga_text_putc('\b');
         fb_putc('\b');
         return;
     }
     if (c == '\n')
         uart_putc('\r');
     uart_putc((char)c);
+    vga_text_putc(c);
     fb_putc(c);
 }
 
 int consolewrite(int user, char *src, int n)
 {
     (void)user;
-    for (int i = 0; i < n; i++) {
-        if (src[i] == '\n')
-            uart_putc('\r');
-        uart_putc(src[i]);
-        fb_putc(src[i]);
-    }
+    for (int i = 0; i < n; i++)
+        consputc((unsigned char)src[i]);
     return n;
 }
 

@@ -35,6 +35,18 @@
 #define SECTOR_SIZE   512
 #define SECT_PER_BLK  (BSIZE / SECTOR_SIZE)   /* 8 */
 
+/*
+ * FS_LBA_OFFSET — sector offset (in 512-byte units) at which the
+ * filesystem image starts on disk. Defaults to 0 for the legacy
+ * "qemu -drive file=fs.img" build, where fs.img *is* the disk and
+ * block 0 is at LBA 0. The disk-image build (kernel-disk.elf) is
+ * compiled with -DFS_LBA_OFFSET=2048 because in disk.img the
+ * filesystem starts 1 MiB in, after the boot1/boot2/kernel region.
+ */
+#ifndef FS_LBA_OFFSET
+#define FS_LBA_OFFSET 0u
+#endif
+
 static int ide_wait(int checkerr)
 {
     uint8 r;
@@ -58,10 +70,15 @@ void ide_init(void)
     for (int i = 0; i < 1000; i++)
         (void)inb(IDE_STATUS);
 
-    if (inb(IDE_STATUS) == 0)
-        printf("ide: no primary master?\n");
+    /* Real PCs return 0xFF (open-bus, no drive) for an absent device,
+       not 0 — so reject both. We don't *need* to fail hard here, the
+       first ide_rw will panic loudly if reads don't work. */
+    uint8 st = inb(IDE_STATUS);
+    if (st == 0 || st == 0xFF)
+        printf("ide: no primary master? (status=0x%x)\n", st);
     else
-        printf("ide: primary master ready\n");
+        printf("ide: primary master ready (status=0x%x, fs_lba_offset=%u)\n",
+               st, (uint32)FS_LBA_OFFSET);
 }
 
 /*
@@ -75,7 +92,7 @@ void ide_rw(struct buf *b, int write)
     if (b->blockno >= 0xFFFFFFFFu / SECT_PER_BLK)
         panic("ide_rw: block out of range");
 
-    uint32 lba = b->blockno * SECT_PER_BLK;
+    uint32 lba = b->blockno * SECT_PER_BLK + FS_LBA_OFFSET;
 
     ide_wait(0);
 
