@@ -1,8 +1,8 @@
 /*
- * proc.c - i386 process management (full version)
+ * proc.c - i386 process management
  *
- * Adapted from the ARM port: same model (allocproc, fork, exec, wait,
- * sleep, wakeup, signals, scheduler) but with i386 trapframe + paging.
+ * xv6-style model: allocproc, fork, exec, wait, sleep, wakeup,
+ * signals, scheduler. i386 trapframe + paging.
  */
 
 #include "types.h"

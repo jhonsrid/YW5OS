@@ -80,15 +80,6 @@ static void note_off(int ch)
     opl3(0xB0 + ch, 0x00);
 }
 
-/* Crude millisecond busy-wait via uptime_us. The kernel only
- * offers second-granularity sleep(); for ~250 ms notes we spin. */
-static void delay_ms(int ms)
-{
-    unsigned int target = uptime_us() + (unsigned int)ms * 1000;
-    while ((int)(uptime_us() - target) < 0)
-        ;
-}
-
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -101,9 +92,9 @@ int main(int argc, char **argv)
         int fnum = fnums[scale[i]];
         int block = (i == 7) ? 5 : 4;   /* top C up an octave */
         note_on(0, fnum, block);
-        delay_ms(250);
+        usleep(1000 *250);
         note_off(0);
-        delay_ms(50);
+        usleep(1000 *50);
     }
 
     /* Final C-major chord: C, E, G on channels 0, 1, 2. */
@@ -123,7 +114,7 @@ int main(int argc, char **argv)
     note_on(0, fnums[0], 4);   /* C */
     note_on(1, fnums[4], 4);   /* E */
     note_on(2, fnums[7], 4);   /* G */
-    delay_ms(1000);
+    usleep(1000 *1000);
     note_off(0);
     note_off(1);
     note_off(2);

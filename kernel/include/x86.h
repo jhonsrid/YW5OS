@@ -1,7 +1,5 @@
 /*
  * x86.h - i386 inline assembly helpers
- *
- * Replaces the ARMv6 arm.h.
  */
 #pragma once
 

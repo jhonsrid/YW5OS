@@ -3,7 +3,7 @@
 #include "types.h"
 
 /*
- * ELF32 definitions for ARM
+ * ELF32 definitions for i386
  */
 
 #define ELF_MAGIC 0x464C457F  /* "\x7FELF" as little-endian uint32 */
@@ -13,7 +13,7 @@ struct elfhdr {
     uint32 magic;       /* Must be ELF_MAGIC */
     uint8  ident[12];   /* Remaining ident bytes */
     uint16 type;        /* 2 = ET_EXEC */
-    uint16 machine;     /* 40 = EM_ARM */
+    uint16 machine;     /* 3 = EM_386 */
     uint32 version;
     uint32 entry;       /* Entry point virtual address */
     uint32 phoff;       /* Program header table offset */

@@ -1,10 +1,8 @@
-# yw5os Makefile - i386 port (step 1: multiboot boot to serial)
+# yw5os i386 Makefile
 #
-# Toolchain: Apple clang + LLVM lld. No cross-gcc required.
+# Toolchain: Apple clang + LLVM lld.
 #   brew install lld qemu
 #
-# Subsequent steps will reintroduce user/, fs.img, and the rest of the
-# kernel objects as they are ported.
 
 K = kernel
 

@@ -2,18 +2,18 @@
 # runtests.sh - Run yw5os test suite in QEMU and check results
 set -e
 
-QEMU="qemu-system-arm"
+QEMU="qemu-system-i386"
 KERNEL="kernel.elf"
+FSIMG="fs.img"
 TIMEOUT=30
 
 echo "Running yw5os tests..."
 
-SDIMG="fs.img"
-
 OUTPUT=$(printf 'runtests\n' | (sleep 2; cat) | \
-    timeout $TIMEOUT $QEMU -machine raspi0 -serial null -serial stdio \
+    timeout $TIMEOUT $QEMU \
+    -machine pc -vga std -serial stdio -no-reboot \
     -monitor none -display none \
-    -drive file=$SDIMG,format=raw,if=sd \
+    -drive file=$FSIMG,format=raw,if=ide,index=0,media=disk \
     -kernel $KERNEL 2>&1 || true)
 
 echo "$OUTPUT"

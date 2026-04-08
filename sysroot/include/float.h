@@ -1,6 +1,6 @@
 #ifndef _FLOAT_H
 #define _FLOAT_H
-/* ARM soft-float stubs — TCC needs this header to exist */
+/* Float limit stubs — TCC needs this header to exist */
 #define FLT_RADIX      2
 #define FLT_MANT_DIG   24
 #define DBL_MANT_DIG   53

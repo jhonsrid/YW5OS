@@ -3,8 +3,9 @@
 #include "types.h"
 
 /*
- * Spinlock — on single-core RPi Zero, just disables/enables interrupts.
- * No actual spinning needed (no other core to spin against).
+ * Spinlock — on this single-core kernel, just disables/enables
+ * interrupts. No actual spinning needed (no other core to spin
+ * against).
  */
 struct spinlock {
     int locked;

@@ -193,7 +193,7 @@ printf '.section .init\n.section .fini\n' | $AS $ASFLAGS -c -o tcc_build/crtn.o 
 $AR rcs tcc_build/libtcc1.a tcc_build/libtcc1.o tcc_build/alloca86.o 2>/dev/null || \
 $AR rcs tcc_build/libtcc1.a tcc_build/libtcc1.o 2>/dev/null || \
 $AR rcs tcc_build/libtcc1.a tcc_build/crti.o
-# mkfs.c looks for libtcc1_combined.a (legacy name from the ARM port)
+# mkfs.c looks for libtcc1_combined.a (legacy name)
 cp tcc_build/libtcc1.a tcc_build/libtcc1_combined.a
 echo "  libtcc1.a built"
 

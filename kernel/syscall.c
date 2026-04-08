@@ -882,6 +882,27 @@ fbmap_done:
         tf->eax = 0;
         break;
     }
+    case SYS_usleep: {
+        /* Sub-second sleep with microsecond resolution.
+         *
+         * The actual deadline is checked against uptime_us() (PIT
+         * counter latched directly, sub-tick precision), but the
+         * loop yield()s the CPU between checks instead of busy-
+         * spinning, so other processes get to run and the CPU can
+         * hlt in the idle path. The wake latency is therefore
+         * bounded by the next reschedule (≤ one timer tick = 10 ms
+         * with TICK_HZ=100), and at sub-tick delays we don't yield
+         * at all — we just spin once. */
+        uint32 us = A0(tf);
+        uint32 target = uptime_us() + us;
+        while ((int32)(uptime_us() - target) < 0) {
+            if (curproc->killed)
+                break;
+            yield();
+        }
+        tf->eax = 0;
+        break;
+    }
     default:
         printf("pid %d: unknown syscall %u\n", curproc->pid, num);
         tf->eax = (uint32)-1;

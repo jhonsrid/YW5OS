@@ -1,6 +1,6 @@
 # yw5os
 
-yw5os is a simple operating system. The `main` branch targets the Raspberry Pi Zero (BCM2835 / ARM1176) under QEMU; the `i386` branch is a from-scratch port to a generic 32-bit x86 PC under `qemu-system-i386 -machine pc`.
+yw5os is a simple operating system targeting a generic 32-bit x86 PC under `qemu-system-i386 -machine pc` (and 86Box for real-hardware-style emulation).
 
 # Features (i386 branch)
 
@@ -95,8 +95,6 @@ The `fbmap()` syscall maps the 640x480x32bpp framebuffer at a user virtual addre
 # Sound
 
 Audio output is provided via a Sound Blaster 16 ISA driver. The driver streams 44.1 kHz, 16-bit signed stereo PCM from `/dev/audio` to the host speaker via 16-bit ISA DMA channel 5 with auto-init double buffering.
-
-> **Note:** The Raspberry Pi Zero does not have a 3.5mm headphone jack. Audio output requires a USB audio device — either QEMU's emulated `usb-audio` device (included in `make run`) or a physical USB audio dongle on real hardware.
 
 ```bash
 $ beep              # 440 Hz tone for 1 second
@@ -202,7 +200,7 @@ The filesystem contains everything TCC needs at boot:
 - `/lib/crt1.o` — C runtime startup (`_start` → `main` → `exit`)
 - `/lib/crti.o`, `/lib/crtn.o` — init/fini stubs
 - `/lib/libc.a` — yw5os C library (printf, malloc, file I/O, syscalls)
-- `/lib/libtcc1.a` — ARM runtime support (soft-float, integer division)
+- `/lib/libtcc1.a` — TCC runtime support library
 - `/include/` — Standard C headers (stdio.h, stdlib.h, string.h, etc.)
 - `/include/sys/` — System headers (stat.h, types.h, mman.h, etc.)
 
@@ -220,14 +218,14 @@ yw5os/
   kernel/           Kernel source and headers
     include/         Kernel headers (types.h, fs.h, proc.h, elf.h, ...)
     kernel.c         Entry point
-    boot.S           ARM startup assembly
-    vectors.S        Exception vectors, SWI/IRQ handlers
+    boot.S           i386 startup assembly (multiboot1 entry)
+    vectors.S        IDT vector stubs (CPU exceptions, IRQs, syscall)
     ...
   user/              User-space programs and library
     ulib.h           User C library header
     ulib.c           User C library
     stdio.c          FILE* buffered I/O layer
-    setjmp.S         setjmp/longjmp (ARM assembly)
+    setjmp.S         setjmp/longjmp (i386 assembly)
     usys.S           Syscall stubs
     sh.c             Shell
     init.c           Init process

@@ -189,10 +189,10 @@ char *strtok(char *str, const char *delim)
 
 void sleep(int seconds)
 {
-    int start = uptime();
-    int target = start + seconds * 100;  /* 100 ticks/sec (10ms tick) */
-    while (uptime() < target)
-        ;  /* yield would be nice but busy-wait works */
+    /* usleep yields the CPU between deadline checks instead of
+       busy-spinning, which is what we want for whole-second sleeps. */
+    if (seconds > 0)
+        usleep((unsigned int)seconds * 1000000u);
 }
 
 /* ---- ctype ---- */

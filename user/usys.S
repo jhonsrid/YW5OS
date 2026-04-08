@@ -62,6 +62,7 @@ SYSCALL5(uptime_us, 38)
 SYSCALL5(shutdown,  39)
 SYSCALL5(fbvsync,   40)
 SYSCALL5(opl3,      41)
+SYSCALL5(usleep,    42)
 SYSCALL5(signal,   29)
 SYSCALL5(sigreturn,30)
 

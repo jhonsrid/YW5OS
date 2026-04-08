@@ -2,7 +2,7 @@
 #define _STDARG_H
 
 #ifdef __TINYC__
-/* TCC: use TCC's own ARM va_list implementation */
+/* TCC: use TCC's own va_list implementation */
 typedef char *va_list;
 #define _tcc_alignof(type) ((int)&((struct {char c;type x;} *)0)->x)
 #define _tcc_align(addr,type) (((unsigned)addr + _tcc_alignof(type) - 1) \
