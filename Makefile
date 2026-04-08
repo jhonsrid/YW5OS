@@ -30,9 +30,9 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
         $(K)/uart.o $(K)/printf.o $(K)/string.o \
         $(K)/gdt.o $(K)/idt.o $(K)/pic.o $(K)/timer.o $(K)/trap.o \
         $(K)/vm.o $(K)/kalloc.o $(K)/proc.o $(K)/syscall.o \
-        $(K)/console.o $(K)/kbd.o \
+        $(K)/console.o $(K)/kbd.o $(K)/vga_text.o $(K)/vga_mode13.o \
         $(K)/spinlock.o $(K)/bio.o $(K)/log.o $(K)/fs.o $(K)/ide.o \
-        $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/bga.o $(K)/vga_text.o $(K)/font8x16.o
+        $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/opl3.o
 
 # Same object list but compiled into kernel-disk/ with FS_LBA_OFFSET=2048.
 # Used to build kernel-disk.elf, the variant that goes inside disk.img.
@@ -50,7 +50,7 @@ USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
               user/_mkdir user/_rm user/_wc user/_pwd user/_sleep \
               user/_chmod user/_more user/_date user/_clear \
               user/_memtest user/_runtests \
-              user/_beep user/_play \
+              user/_beep user/_play user/_opltest \
               user/_gfxtest user/_bounce \
               user/_shutdown \
               user/_tcc

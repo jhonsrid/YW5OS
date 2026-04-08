@@ -1,26 +1,24 @@
 /*
- * vga_text.c - Minimal VGA text-mode console at physical 0xB8000.
+ * vga_text.c - VGA text-mode console at physical 0xB8000.
  *
- * After BIOS POST, every PC-compatible leaves the video card in
- * mode 3 (80x25 colour text) with the character buffer live at
- * physical 0xB8000. We can write to it directly with zero setup
- * and the characters appear immediately — no VBE mode-set, no
- * linear framebuffer, no font rasterisation. That makes this the
- * most reliable "something on the screen" path we have, and it
- * doubles as a debug console that works before (or instead of)
- * the graphical framebuffer console in bga.c.
+ * After BIOS POST every PC-compatible leaves the video card in mode
+ * 3 (80x25 colour text) with the character buffer live at physical
+ * 0xB8000. We write to it directly with zero setup and characters
+ * appear immediately — no font, no LFB. This is the kernel's only
+ * console output path; printf.c and console.c both feed
+ * vga_text_putc.
  *
- * This is a SECONDARY output. kputc in printf.c calls both
- * uart_putc and fb_putc already; we add vga_text_putc to that
- * list so boot messages always land here as well. The graphical
- * framebuffer in bga.c is untouched — if/when VBE works and
- * fb_console_init runs, the framebuffer text console becomes the
- * "pretty" output while this remains a no-op-to-init safety net.
+ * Format of each cell (two bytes):
+ *   byte 0 = character code
+ *   byte 1 = attribute (bits 0..3 fg, bits 4..6 bg, bit 7 blink/intensity)
  *
- * Format of the VGA text buffer: each cell is two bytes,
- *   byte 0 = ASCII character
- *   byte 1 = attribute (low nibble fg, high nibble bg)
- * 80 columns x 25 rows = 4000 bytes total.
+ * Cursor: the standard VGA hardware cursor blinks at a fixed rate
+ * with no documented way to turn the blink off, so we use a
+ * SOFTWARE cursor instead — disable the hardware cursor at boot,
+ * then on every position change we save the cell currently under
+ * the cursor, write an inverted-attribute version on top, and
+ * restore the saved cell when the cursor moves on. The result is a
+ * static, non-blinking block cursor.
  */
 
 #include "types.h"
@@ -29,18 +27,50 @@
 #define VGA_COLS        80
 #define VGA_ROWS        25
 
-/* Kernel virtual address of the VGA text buffer. The kernel high
- * half has PA [0, PHYSTOP) direct-mapped at VA [KERNBASE, ...),
- * so 0xB8000 shows up at 0xC00B8000. This is set up by vm_init
- * before anything tries to print, so vga_text_putc is safe from
- * the very first printf. */
 #define VGA_TEXT_KVA    ((volatile uint16 *)0xC00B8000u)
 
-/* Default attribute: light grey on black, matching the BIOS. */
-#define VGA_ATTR        0x07u
+#define VGA_ATTR        0x07u    /* light grey on black */
 
 static uint32 cur_col;
 static uint32 cur_row;
+
+/* Software cursor state. cell_under_cursor holds the cell value
+ * that was at (cursor_col, cursor_row) before we drew the inverted
+ * cursor on top, so we can restore it when the cursor moves. */
+static uint32 cursor_col;
+static uint32 cursor_row;
+static uint16 cell_under_cursor;
+static int    cursor_drawn;
+
+/* Swap the foreground and background nibbles of a VGA attribute
+ * byte to produce an inverse-video version. Bits 0..3 are fg,
+ * bits 4..6 are bg, bit 7 is blink/intensity (left alone). */
+static inline uint8 invert_attr(uint8 attr)
+{
+    return (uint8)(((attr & 0x07) << 4) |
+                   ((attr & 0x70) >> 4) |
+                    (attr & 0x88));
+}
+
+static void cursor_erase(void)
+{
+    if (!cursor_drawn) return;
+    VGA_TEXT_KVA[cursor_row * VGA_COLS + cursor_col] = cell_under_cursor;
+    cursor_drawn = 0;
+}
+
+static void cursor_draw(void)
+{
+    cursor_col = cur_col;
+    cursor_row = cur_row;
+    uint32 idx = cursor_row * VGA_COLS + cursor_col;
+    uint16 cell = VGA_TEXT_KVA[idx];
+    cell_under_cursor = cell;
+    uint8 ch   = (uint8)(cell & 0xFF);
+    uint8 attr = (uint8)((cell >> 8) & 0xFF);
+    VGA_TEXT_KVA[idx] = (uint16)((invert_attr(attr) << 8) | ch);
+    cursor_drawn = 1;
+}
 
 static void vga_scroll(void)
 {
@@ -55,18 +85,6 @@ static void vga_scroll(void)
     cur_row = VGA_ROWS - 1;
 }
 
-/* Move the VGA hardware cursor via the CRTC index/data registers
- * so there's a visible blinking marker at the write position.
- * Optional — the text still appears even if this is skipped. */
-static void vga_move_cursor(void)
-{
-    uint16 pos = (uint16)(cur_row * VGA_COLS + cur_col);
-    outb(0x3D4, 0x0F);
-    outb(0x3D5, (uint8)(pos & 0xFF));
-    outb(0x3D4, 0x0E);
-    outb(0x3D5, (uint8)((pos >> 8) & 0xFF));
-}
-
 void vga_text_clear(void)
 {
     volatile uint16 *buf = VGA_TEXT_KVA;
@@ -74,12 +92,35 @@ void vga_text_clear(void)
         buf[i] = (VGA_ATTR << 8) | ' ';
     cur_col = 0;
     cur_row = 0;
-    vga_move_cursor();
+    cursor_drawn = 0;
+    cursor_draw();
+}
+
+/* Disable the hardware text-mode cursor by setting bit 5 of CR0A
+ * (Cursor Start) — the "cursor disable" bit. We rely on the
+ * software cursor above instead. Called once at boot, BEFORE
+ * vga_save_text_state(), so any subsequent restore from Mode X
+ * also leaves the hardware cursor disabled. */
+void vga_text_disable_hw_cursor(void)
+{
+    outb(0x3D4, 0x0A);
+    outb(0x3D5, 0x20);    /* bit 5 = cursor disable */
 }
 
 void vga_text_putc(int c)
 {
     volatile uint16 *buf = VGA_TEXT_KVA;
+
+    if (c == '\f') {
+        /* Form feed: clear and home. vga_text_clear handles the
+           cursor itself, so no erase/redraw bracket needed. */
+        vga_text_clear();
+        return;
+    }
+
+    /* Lift the software cursor before mutating the buffer or moving
+       the position; we'll redraw at the end. */
+    cursor_erase();
 
     if (c == '\r') {
         cur_col = 0;
@@ -103,5 +144,5 @@ void vga_text_putc(int c)
     if (cur_row >= VGA_ROWS)
         vga_scroll();
 
-    vga_move_cursor();
+    cursor_draw();
 }

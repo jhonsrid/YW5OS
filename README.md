@@ -11,7 +11,7 @@ yw5os is a simple operating system. The `main` branch targets the Raspberry Pi Z
 - Persistent filesystem on an ATA PIO disk (xv6-style log/inodes/dirs, 128 MB image, 4 KiB blocks, rwx permissions, survives reboot)
 - Pipes and I/O redirection (`|`, `>`, `>>`, `<`)
 - PS/2 keyboard (i8042 IRQ1) and 16550 UART (COM1, IRQ4) input — interactive over `make run`
-- Sound Blaster 16 audio (ISA, IRQ5, 16-bit DMA channel 5, auto-init double buffering, 48 kHz 16-bit stereo via `/dev/audio`)
+- Sound Blaster 16 audio (ISA, IRQ5, 16-bit DMA channel 5, auto-init double buffering, 44.1 kHz 16-bit stereo via `/dev/audio`)
 - 640×480×32 framebuffer via Bochs Graphics Adapter (`-vga std`), hardware page flipping using virtual-height + Y-offset
 - Device nodes: `/dev/console`, `/dev/null`, `/dev/zero`, `/dev/audio`
 - Real-time clock: build timestamp in `/etc/epoch`, `date` command, `time()`/`localtime()` support
@@ -94,7 +94,7 @@ The `fbmap()` syscall maps the 640x480x32bpp framebuffer at a user virtual addre
 
 # Sound
 
-Audio output is provided via a USB Audio Class 1.0 driver. The QEMU `usb-audio` device streams 48 kHz, 16-bit signed stereo PCM from `/dev/audio` to the host speaker.
+Audio output is provided via a Sound Blaster 16 ISA driver. The driver streams 44.1 kHz, 16-bit signed stereo PCM from `/dev/audio` to the host speaker via 16-bit ISA DMA channel 5 with auto-init double buffering.
 
 > **Note:** The Raspberry Pi Zero does not have a 3.5mm headphone jack. Audio output requires a USB audio device — either QEMU's emulated `usb-audio` device (included in `make run`) or a physical USB audio dongle on real hardware.
 
@@ -104,17 +104,17 @@ $ beep 880 500      # 880 Hz for 500ms
 $ play /media/test.wav  # Play a WAV file
 ```
 
-Programs write raw PCM samples (48 kHz, 16-bit signed LE, stereo) to `/dev/audio`:
+Programs write raw PCM samples (44.1 kHz, 16-bit signed LE, stereo) to `/dev/audio`:
 
 ```c
 int fd = open("/dev/audio", O_WRONLY);
-short samples[96];  /* 48 stereo frames = 1ms of audio */
+short samples[88];  /* 44 stereo frames ≈ 1ms of audio */
 /* fill samples... */
 write(fd, samples, sizeof(samples));
 close(fd);
 ```
 
-The kernel driver handles USB isochronous scheduling — it sends 192-byte packets (48 stereo frames per 1ms USB frame) from a ring buffer. See `user/beep.c` for tone generation and `user/play.c` for WAV file playback.
+The kernel driver feeds an 8 KiB DMA double-buffer from a 64 KiB ring buffer; the SB16 raises IRQ5 at each half-buffer boundary and the handler refills the just-played half. See `user/beep.c` for tone generation and `user/play.c` for WAV file playback.
 
 # Shell Commands
 
@@ -133,8 +133,8 @@ Programs live in `/bin/`. The shell automatically searches `/bin/` when a bare c
 | `date -s EPOCH` | Set clock from Unix timestamp |
 | `pwd` | Print working directory |
 | `sleep N` | Sleep for N seconds |
-| `beep [freq] [ms]` | Play a tone through USB audio (default: 440 Hz, 1000 ms) |
-| `play file.wav` | Play a 16-bit stereo WAV file (44.1/48kHz) |
+| `beep [freq] [ms]` | Play a tone through SB16 (default: 440 Hz, 1000 ms) |
+| `play file.wav` | Play a 16-bit stereo WAV file (any rate, resampled to 44.1 kHz) |
 | `memtest` | Test sbrk/malloc/free |
 | `gfxtest` | Draw graphics to framebuffer |
 | `chmod MODE file` | Change file permissions (octal, e.g. 755, 644) |

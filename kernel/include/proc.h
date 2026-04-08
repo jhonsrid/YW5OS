@@ -61,6 +61,12 @@ struct proc {
     int               in_signal;
     struct file      *ofile[NOFILE];
     struct inode     *cwd;
+    int               fb_mapped;       /* set by sys_fbmap when this
+                                          process has put the card in
+                                          VGA Mode X. exit() uses it
+                                          to call vga_exit_modex_to_text3
+                                          so the kernel text console
+                                          becomes visible again. */
 };
 
 extern struct proc *curproc;
@@ -84,6 +90,10 @@ int   sendsig(int pid, int sig);
 sighandler_t proc_signal(int sig, sighandler_t handler);
 void  check_signals(void);
 void  sigreturn(void);
+
+/* Release any Mode X mapping `p` holds, dropping the card back to
+ * BIOS text mode 3. Idempotent — safe when fb_mapped is clear. */
+void  proc_release_fb(struct proc *p);
 
 extern void swtch(struct context **old, struct context *newc);
 extern void trapret(void);           /* in vectors.S */

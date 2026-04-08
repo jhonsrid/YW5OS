@@ -75,6 +75,14 @@ void trap(struct trapframe *tf)
         }
         pic_eoi(irq);
 
+        /* If we're returning to user mode and the IRQ handler set
+           a pending signal (e.g. SIGINT from console_intr on
+           Ctrl-C), deliver it now — otherwise a busy-looping user
+           program would never see the signal because it never
+           reaches the syscall path's check_signals. */
+        if (curproc && (tf->cs & 3) == 3)
+            check_signals();
+
         /* Preempt: if a process was running and the timer ticked, yield. */
         if (irq == IRQ_TIMER && curproc && curproc->state == RUNNING)
             yield();

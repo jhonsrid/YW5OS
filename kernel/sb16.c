@@ -7,7 +7,7 @@
  *                 just-played half of the DMA double-buffer, padding with
  *                 silence on underrun
  *
- * Configuration: 48 kHz, 16-bit signed, stereo. Matches what the existing
+ * Configuration: 44.1 kHz, 16-bit signed, stereo. Matches what the existing
  * /dev/audio user programs (beep, play) write.
  *
  * The DMA buffer lives in kernel .bss; V2P() of a kernel symbol is well
@@ -159,10 +159,10 @@ void sb16_init(void)
     mixer_write(0x32, 0xCC);          /* PCM L */
     mixer_write(0x33, 0xCC);          /* PCM R */
 
-    /* 48 kHz output sample rate */
+    /* 44.1 kHz output sample rate (CD quality, native SB16 rate). */
     dsp_write(0x41);
-    dsp_write((48000 >> 8) & 0xFF);
-    dsp_write( 48000       & 0xFF);
+    dsp_write((44100 >> 8) & 0xFF);
+    dsp_write( 44100       & 0xFF);
 
     /* Pre-fill the buffer with silence so the first wrap doesn't pop. */
     memset(dma_buf, 0, DMA_SIZE);
@@ -191,7 +191,7 @@ void sb16_init(void)
     pic_unmask(SB_IRQ);
     sb_present = 1;
 
-    printf("sb16: 48000 Hz 16-bit stereo, dma=%u B @ pa=0x%x\n",
+    printf("sb16: 44100 Hz 16-bit stereo, dma=%u B @ pa=0x%x\n",
            DMA_SIZE, V2P(dma_buf));
 }
 
@@ -228,18 +228,31 @@ void sb16_intr(void)
     if (!sb_present)
         return;
 
-    /* Ack the 16-bit IRQ by reading port 0x22F. */
-    (void)inb(SB_INT_ACK_16);
+    /* Read mixer reg 0x82 (interrupt status) to find out which IRQ
+       source actually fired. Bit 0 = 8-bit DMA, bit 1 = 16-bit DMA,
+       bit 2 = MPU-401. We MUST ack via the matching port (0x22E for
+       8-bit, 0x22F for 16-bit) or the SB16 keeps the IRQ line
+       asserted and we storm. QEMU is permissive and would clear
+       either way; 86Box is strict. */
+    outb(SB_MIXER_ADDR, 0x82);
+    uint8 status = inb(SB_MIXER_DATA);
 
-    /* The half that just finished is `playing_half`. The SB16 has wrapped
-       to the other half. Refill the just-finished half from the ring. */
-    int just_finished = playing_half;
-    playing_half ^= 1;
+    if (status & 0x01)
+        (void)inb(SB_INT_ACK_8);
 
-    refill_half(just_finished);
+    if (status & 0x02) {
+        (void)inb(SB_INT_ACK_16);
 
-    /* Wake any writer waiting for ring space. */
-    wakeup((void *)&ring_head);
+        /* The half that just finished is `playing_half`. The SB16 has
+           wrapped to the other half. Refill the just-finished half. */
+        int just_finished = playing_half;
+        playing_half ^= 1;
+
+        refill_half(just_finished);
+
+        /* Wake any writer waiting for ring space. */
+        wakeup((void *)&ring_head);
+    }
 }
 
 /* ---- /dev/audio device hooks ---- */

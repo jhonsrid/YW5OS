@@ -4,8 +4,9 @@
  * Usage: play file.wav
  *
  * Reads a 16-bit stereo PCM WAV file and writes samples to /dev/audio.
- * The USB audio device runs at 48kHz.  For 44100Hz files, performs
- * nearest-neighbor resampling (just index math, no multiplies).
+ * /dev/audio runs at 44.1kHz (the SB16's native rate). For files at
+ * other rates, performs nearest-neighbor resampling (just index math,
+ * no multiplies per sample).
  */
 
 #include "ulib.h"
@@ -39,7 +40,7 @@ static int find_data_chunk(int fd, unsigned int *data_size)
     }
 }
 
-#define OUT_RATE    48000
+#define OUT_RATE    44100
 #define BUF_FRAMES  1024
 
 int main(int argc, char **argv)
@@ -96,7 +97,7 @@ int main(int argc, char **argv)
     }
 
     if ((unsigned int)in_rate == OUT_RATE) {
-        /* Native 48kHz — straight passthrough */
+        /* Native 44.1kHz — straight passthrough */
         char buf[BUF_FRAMES * 4];
         unsigned int remaining = data_size;
         while (remaining > 0) {
@@ -109,7 +110,7 @@ int main(int argc, char **argv)
         }
     } else {
         /*
-         * Nearest-neighbor resample from in_rate to 48kHz.
+         * Nearest-neighbor resample from in_rate to 44.1kHz.
          * Uses 16.16 fixed-point stepping — just index math, no multiplies
          * per sample (the multiply is once per buffer to compute the step).
          */

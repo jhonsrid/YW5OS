@@ -15,7 +15,6 @@
 #include "uart.h"
 #include "proc.h"
 #include "printf.h"
-#include "bga.h"
 
 #define INPUT_BUF 256
 #define BACKSPACE 0x08
@@ -36,14 +35,12 @@ static void consputc(int c)
     if (c == BACKSPACE) {
         uart_putc('\b'); uart_putc(' '); uart_putc('\b');
         vga_text_putc('\b');
-        fb_putc('\b');
         return;
     }
     if (c == '\n')
         uart_putc('\r');
     uart_putc((char)c);
     vga_text_putc(c);
-    fb_putc(c);
 }
 
 int consolewrite(int user, char *src, int n)

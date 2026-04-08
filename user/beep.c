@@ -5,15 +5,15 @@
  *   freq        = frequency in Hz (default: 440)
  *   duration_ms = duration in milliseconds (default: 1000)
  *
- * Generates a square wave at the given frequency, 48kHz 16-bit stereo.
+ * Generates a square wave at the given frequency, 44.1kHz 16-bit stereo.
  */
 
 #include "ulib.h"
 
-#define SAMPLE_RATE 48000
+#define SAMPLE_RATE 44100
 #define CHANNELS    2
 #define FRAME_SIZE  (CHANNELS * 2)  /* 4 bytes per stereo frame */
-#define BUF_FRAMES  480             /* 10ms worth of frames */
+#define BUF_FRAMES  441             /* 10ms worth of frames */
 #define BUF_SIZE    (BUF_FRAMES * FRAME_SIZE)
 
 int main(int argc, char **argv)

@@ -38,29 +38,74 @@ char *strchr(const char *s, int c)
     }
 }
 
+/*
+ * memset / memcpy / memmove via rep stosl / rep movsl. The hot
+ * path is bounce's per-frame 64 KiB blit through a PCD-uncached
+ * PCI mapping; word-stride writes cut bus transactions 4x, which
+ * is what matters on uncached destinations.
+ */
+
 void *memset(void *dst, int c, int n)
 {
-    char *d = (char *)dst;
-    while (n-- > 0) *d++ = c;
-    return dst;
-}
-
-void *memmove(void *dst, const void *src, int n)
-{
-    const char *s = (const char *)src;
-    char *d = (char *)dst;
-    if (d < s) {
-        while (n-- > 0) *d++ = *s++;
-    } else {
-        s += n; d += n;
-        while (n-- > 0) *--d = *--s;
+    unsigned char *d = (unsigned char *)dst;
+    while (n > 0 && ((unsigned int)d & 3)) {
+        *d++ = (unsigned char)c;
+        n--;
     }
+    if (n >= 4) {
+        unsigned int v = (unsigned char)c;
+        v |= v << 8;
+        v |= v << 16;
+        unsigned int words = (unsigned int)n >> 2;
+        __asm__ volatile("cld; rep stosl"
+                         : "+D"(d), "+c"(words)
+                         : "a"(v)
+                         : "memory");
+        n &= 3;
+    }
+    while (n-- > 0)
+        *d++ = (unsigned char)c;
     return dst;
 }
 
 void *memcpy(void *dst, const void *src, int n)
 {
-    return memmove(dst, src, n);
+    unsigned char       *d = (unsigned char *)dst;
+    const unsigned char *s = (const unsigned char *)src;
+    if ((((unsigned int)d ^ (unsigned int)s) & 3) == 0) {
+        while (n > 0 && ((unsigned int)d & 3)) {
+            *d++ = *s++;
+            n--;
+        }
+        if (n >= 4) {
+            unsigned int words = (unsigned int)n >> 2;
+            __asm__ volatile("cld; rep movsl"
+                             : "+D"(d), "+S"(s), "+c"(words)
+                             :
+                             : "memory");
+            n &= 3;
+        }
+    }
+    while (n-- > 0)
+        *d++ = *s++;
+    return dst;
+}
+
+void *memmove(void *dst, const void *src, int n)
+{
+    /* Forward copy is safe when dst doesn't overlap src from
+       above; otherwise copy backwards byte-at-a-time. The hot
+       paths in the kernel use disjoint buffers so the forward
+       case takes the fast memcpy. */
+    if ((unsigned char *)dst < (const unsigned char *)src ||
+        (const unsigned char *)src + n <= (unsigned char *)dst)
+        return memcpy(dst, src, n);
+
+    unsigned char       *d = (unsigned char *)dst + n;
+    const unsigned char *s = (const unsigned char *)src + n;
+    while (n-- > 0)
+        *--d = *--s;
+    return dst;
 }
 
 int memcmp(const void *a, const void *b, int n)

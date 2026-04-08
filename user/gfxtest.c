@@ -1,43 +1,54 @@
 /*
- * gfxtest.c - Framebuffer graphics test
+ * gfxtest.c - VGA Mode 13h test pattern (320x200x256, linear).
  *
- * Maps the framebuffer into user space and draws directly to it.
+ * Maps the framebuffer, draws a static test pattern (colour bars,
+ * filled rectangles, concentric circles, lines, border), then
+ * holds the image until the user presses Ctrl-C. The default
+ * SIGINT handler exits the process and the kernel restores text
+ * mode automatically.
  */
 
 #include "ulib.h"
 
-typedef unsigned int uint32;
+#define W       320
+#define H       200
 
-static uint32 *fb;
-static uint32 fb_w, fb_h, fb_pitch;
+static unsigned char *fb;
 
-static void putpixel(int x, int y, uint32 color)
+static unsigned char rgb(int r, int g, int b)
 {
-    if (x < 0 || x >= (int)fb_w || y < 0 || y >= (int)fb_h)
-        return;
-    uint32 *row = (uint32 *)((char *)fb + y * fb_pitch);
-    row[x] = color;
+    return (unsigned char)(((r & 0xE0))      |
+                           ((g & 0xE0) >> 3) |
+                           ((b & 0xC0) >> 6));
 }
 
-static void drawrect(int x, int y, int w, int h, uint32 color)
+static void putpixel(int x, int y, unsigned char colour)
 {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++)
-            putpixel(i, j, color);
+    if ((unsigned)x < W && (unsigned)y < H)
+        fb[y * W + x] = colour;
 }
 
-static void drawline(int x0, int y0, int x1, int y1, uint32 color)
+static void fillrect(int x, int y, int w, int h, unsigned char colour)
 {
-    int dx = x1 - x0;
-    int dy = y1 - y0;
+    if (x < 0)        { w += x; x = 0; }
+    if (y < 0)        { h += y; y = 0; }
+    if (x + w > W)    w = W - x;
+    if (y + h > H)    h = H - y;
+    if (w <= 0 || h <= 0) return;
+    for (int row = y; row < y + h; row++)
+        memset(fb + row * W + x, colour, w);
+}
+
+static void drawline(int x0, int y0, int x1, int y1, unsigned char colour)
+{
+    int dx = x1 - x0, dy = y1 - y0;
     int sx = dx > 0 ? 1 : -1;
     int sy = dy > 0 ? 1 : -1;
     if (dx < 0) dx = -dx;
     if (dy < 0) dy = -dy;
-
     int err = dx - dy;
     for (;;) {
-        putpixel(x0, y0, color);
+        putpixel(x0, y0, colour);
         if (x0 == x1 && y0 == y1) break;
         int e2 = 2 * err;
         if (e2 > -dy) { err -= dy; x0 += sx; }
@@ -45,97 +56,75 @@ static void drawline(int x0, int y0, int x1, int y1, uint32 color)
     }
 }
 
-static void drawcircle(int cx, int cy, int r, uint32 color)
+static void drawcircle(int cx, int cy, int r, unsigned char colour)
 {
     int x = 0, y = r;
     int d = 3 - 2 * r;
     while (x <= y) {
-        putpixel(cx+x, cy+y, color);
-        putpixel(cx-x, cy+y, color);
-        putpixel(cx+x, cy-y, color);
-        putpixel(cx-x, cy-y, color);
-        putpixel(cx+y, cy+x, color);
-        putpixel(cx-y, cy+x, color);
-        putpixel(cx+y, cy-x, color);
-        putpixel(cx-y, cy-x, color);
-        if (d < 0) {
-            d += 4 * x + 6;
-        } else {
-            d += 4 * (x - y) + 10;
-            y--;
-        }
+        putpixel(cx + x, cy + y, colour);
+        putpixel(cx - x, cy + y, colour);
+        putpixel(cx + x, cy - y, colour);
+        putpixel(cx - x, cy - y, colour);
+        putpixel(cx + y, cy + x, colour);
+        putpixel(cx - y, cy + x, colour);
+        putpixel(cx + y, cy - x, colour);
+        putpixel(cx - y, cy - x, colour);
+        if (d < 0) d += 4 * x + 6;
+        else       { d += 4 * (x - y) + 10; y--; }
         x++;
     }
 }
-
-/* Colors (ARGB8888) */
-#define BLACK   0xFF000000
-#define WHITE   0xFFFFFFFF
-#define RED     0xFFFF0000
-#define GREEN   0xFF00FF00
-#define BLUE    0xFF0000FF
-#define YELLOW  0xFFFFFF00
-#define CYAN    0xFF00FFFF
-#define MAGENTA 0xFFFF00FF
 
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
 
-    /* Get framebuffer info */
-    struct fbinfo fi;
-    if (fbinfo(&fi) < 0) {
-        printf("gfxtest: fbinfo failed\n");
-        exit(1);
-    }
-
-    printf("gfxtest: %dx%d, %d bpp, pitch=%d, size=%d\n",
-           fi.width, fi.height, fi.bpp, fi.pitch, fi.size);
-
-    /* Map framebuffer into our address space */
-    fb = (uint32 *)fbmap();
-    if (fb == (uint32 *)-1) {
+    fb = (unsigned char *)fbmap();
+    if (fb == (unsigned char *)-1) {
         printf("gfxtest: fbmap failed\n");
         exit(1);
     }
 
-    printf("gfxtest: framebuffer mapped at %x\n", (unsigned int)fb);
+    unsigned char black   = rgb(0,   0,   0);
+    unsigned char white   = rgb(255, 255, 255);
+    unsigned char red     = rgb(255, 0,   0);
+    unsigned char green   = rgb(0,   255, 0);
+    unsigned char blue    = rgb(0,   0,   255);
+    unsigned char yellow  = rgb(255, 255, 0);
+    unsigned char cyan    = rgb(0,   255, 255);
+    unsigned char magenta = rgb(255, 0,   255);
+    unsigned char dkblue  = rgb(0,   16,  64);
 
-    fb_w = fi.width;
-    fb_h = fi.height;
-    fb_pitch = fi.pitch;
+    fillrect(0, 0, W, H, dkblue);
 
-    /* Clear to dark blue */
-    drawrect(0, 0, fb_w, fb_h, 0xFF001030);
-
-    /* Draw color bars */
-    int barw = fb_w / 8;
-    uint32 colors[] = { WHITE, YELLOW, CYAN, GREEN, MAGENTA, RED, BLUE, BLACK };
+    /* Colour bars across the top. */
+    int barw = W / 8;
+    unsigned char bars[8] = { white, yellow, cyan, green,
+                              magenta, red, blue, black };
     for (int i = 0; i < 8; i++)
-        drawrect(i * barw, 20, barw, 100, colors[i]);
+        fillrect(i * barw, 8, barw, 40, bars[i]);
 
-    /* Draw some shapes */
-    drawrect(50, 180, 200, 120, RED);
-    drawrect(55, 185, 190, 110, 0xFF800000);  /* Darker red fill */
+    /* A pair of nested filled rectangles. */
+    fillrect( 30, 80, 80, 60, red);
+    fillrect( 35, 85, 70, 50, rgb(128, 0, 0));
 
-    drawcircle(400, 240, 80, GREEN);
-    drawcircle(400, 240, 60, CYAN);
-    drawcircle(400, 240, 40, YELLOW);
-    drawcircle(400, 240, 20, WHITE);
+    /* Concentric circles. */
+    drawcircle(180, 110, 40, green);
+    drawcircle(180, 110, 30, cyan);
+    drawcircle(180, 110, 20, yellow);
+    drawcircle(180, 110, 10, white);
 
-    /* Draw diagonal lines */
+    /* Diagonal lines fanning out. */
     for (int i = 0; i < 8; i++)
-        drawline(500, 150, 600, 150 + i * 20, YELLOW);
+        drawline(240, 70, 310, 70 + i * 10, yellow);
 
-    /* Draw a border */
-    drawline(0, 0, fb_w-1, 0, WHITE);
-    drawline(0, fb_h-1, fb_w-1, fb_h-1, WHITE);
-    drawline(0, 0, 0, fb_h-1, WHITE);
-    drawline(fb_w-1, 0, fb_w-1, fb_h-1, WHITE);
+    /* Static border. */
+    drawline(0,     0,     W - 1, 0,     white);
+    drawline(0,     H - 1, W - 1, H - 1, white);
+    drawline(0,     0,     0,     H - 1, white);
+    drawline(W - 1, 0,     W - 1, H - 1, white);
 
-    /* Draw text area marker at bottom */
-    drawrect(10, fb_h - 30, 300, 20, 0xFF333333);
-
-    printf("gfxtest: drawing complete\n");
-    return 0;
+    /* Hold the image until the user gets bored. SIGINT exits. */
+    for (;;)
+        sleep(60);
 }

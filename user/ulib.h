@@ -111,6 +111,7 @@ void  *fbmap(void);
 int   fbinfo(void *info);
 int   fbflip(void);
 int   fbvsync(void);   /* block until next vretrace edge */
+int   opl3(int reg, int val);  /* OPL3 FM register write (lazy init) */
 
 /* Framebuffer info (matches kernel struct fbinfo) */
 struct fbinfo {

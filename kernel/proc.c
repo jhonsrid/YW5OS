@@ -18,8 +18,21 @@
 #include "file.h"
 #include "log.h"
 
+#include "vga_mode13.h"
+
 extern char initcode[];
 extern char initcode_end[];
+
+/* If `p` had Mode 13h mapped, drop the card back to BIOS text mode
+ * 3 and clear the flag. Called from exit() and sys_exec — anywhere
+ * a proc may be giving up its graphics session. Idempotent. */
+void proc_release_fb(struct proc *p)
+{
+    if (p->fb_mapped) {
+        vga_exit_mode13_to_text3();
+        p->fb_mapped = 0;
+    }
+}
 
 static struct proc proctable[NPROC];
 static int nextpid = 1;
@@ -55,6 +68,7 @@ static struct proc *allocproc(void)
     p->parent      = 0;
     p->pending_sig = 0;
     p->in_signal   = 0;
+    p->fb_mapped   = 0;
     for (int s = 0; s < NSIG; s++)
         p->sig_handlers[s] = SIG_DFL;
     for (int f = 0; f < NOFILE; f++)
@@ -205,6 +219,11 @@ void exit(int status)
     if (curproc->pid == 1)
         panic("init exiting");
 
+    /* Release the framebuffer (if held) before tearing down file
+       descriptors so the user is interactively looking at restored
+       text mode while the rest of cleanup runs. */
+    proc_release_fb(curproc);
+
     for (int fd = 0; fd < NOFILE; fd++) {
         if (curproc->ofile[fd]) {
             fileclose(curproc->ofile[fd]);
@@ -264,7 +283,13 @@ int fork(void)
     np->cwd = idup(curproc->cwd);
 
     np->parent = curproc;
-    np->state  = RUNNABLE;
+    /* Child does NOT inherit Mode X ownership — only one proc can
+       hold the card at a time. The hardware is shared, so if both
+       parent and child thought they owned it, whichever exited
+       first would yank text mode out from under the other. The
+       child can call sys_fbmap itself if it wants graphics. */
+    np->fb_mapped = 0;
+    np->state     = RUNNABLE;
 
     return np->pid;
 }

@@ -169,33 +169,15 @@ void bootmain(void)
             bm_memset(pa + ph->filesz, 0, ph->memsz - ph->filesz);
     }
 
-    /* Build the boot_info struct the kernel will read. boot2.S stashed
-       the BIOS drive number, the VBE-found flag and the raw VBE mode
-       info block in its own .data globals, which we read here. */
+    /* Build the boot_info struct the kernel will read. boot2.S
+       stashed the BIOS drive number in its own .data; we copy it
+       across along with our magic. The card is left in BIOS text
+       mode 3 — no framebuffer fields to populate. */
     extern volatile uint32 boot_drive;
     struct boot_info *bi = (struct boot_info *)BOOTINFO_PA;
     bm_memset(bi, 0, sizeof(*bi));
-    bi->magic       = BOOTINFO_MAGIC;
-    bi->boot_drive  = boot_drive;
-
-    /* If boot2.S's real-mode VBE prelude succeeded, copy the fields
-       we care about out of the raw VBE mode info block. See the
-       VBE 2.0 spec for the offsets used here. */
-    extern volatile uint32 vbe_found;
-    extern volatile uint8  vbe_mode_info[];
-    if (vbe_found) {
-        uint16 x_res    = *(volatile uint16 *)&vbe_mode_info[0x12];
-        uint16 y_res    = *(volatile uint16 *)&vbe_mode_info[0x14];
-        uint16 pitch    = *(volatile uint16 *)&vbe_mode_info[0x10];
-        uint8  bpp      =                     vbe_mode_info[0x19];
-        uint32 fb_phys  = *(volatile uint32 *)&vbe_mode_info[0x28];
-
-        bi->fb_phys   = fb_phys;
-        bi->fb_width  = x_res;
-        bi->fb_height = y_res;
-        bi->fb_pitch  = pitch;
-        bi->fb_bpp    = bpp;
-    }
+    bi->magic      = BOOTINFO_MAGIC;
+    bi->boot_drive = boot_drive;
 
     /* Hand off to the kernel ELF entry point. boot.S in the kernel
        expects (eax, ebx) = (mb_magic, mb_info), and just stashes them

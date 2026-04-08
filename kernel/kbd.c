@@ -51,6 +51,11 @@ static const char map_shift[128] = {
 
 static uint8 mods;
 
+/* Tracks whether the previous byte from the controller was 0xE0,
+ * the prefix the keyboard sends before extended-set scancodes
+ * (arrow keys, home/end, insert/delete, right-side ctrl, etc.). */
+static int e0_pending;
+
 void kbd_init(void)
 {
     /* Drain anything still in the controller's output buffer. */
@@ -60,14 +65,57 @@ void kbd_init(void)
     pic_unmask(1);                       /* IRQ1 = keyboard */
 }
 
+/* Push an ANSI escape sequence (e.g. "\x1b[A" for up arrow) into
+ * the console one byte at a time. The shell's readline() in
+ * user/sh.c knows to parse these. */
+static void push_escape(const char *seq)
+{
+    while (*seq)
+        console_intr((unsigned char)*seq++);
+}
+
 void kbd_intr(void)
 {
     if (!(inb(KBD_STATUS) & KBD_OBF))
         return;
     uint8 sc = inb(KBD_DATA);
 
+    /* 0xE0 is the prefix byte for an extended scancode — the next
+     * byte we read identifies the actual key. We don't have a real
+     * state machine, just a one-shot flag. 0xE1 (used for Pause)
+     * is ignored. */
+    if (sc == 0xE0) {
+        e0_pending = 1;
+        return;
+    }
+
     int release = sc & 0x80;
     uint8 code  = sc & 0x7F;
+
+    /* Extended-set keys (E0 prefix). Translate the ones we care
+     * about into ANSI escape sequences and push to the console.
+     * Modifier-state isn't tracked for these — Shift+Up still
+     * sends plain Up, which is fine for the current shell. */
+    if (e0_pending) {
+        e0_pending = 0;
+        if (release)
+            return;
+        const char *seq = 0;
+        switch (code) {
+        case 0x48: seq = "\x1b[A";  break;   /* Up arrow      */
+        case 0x50: seq = "\x1b[B";  break;   /* Down arrow    */
+        case 0x4D: seq = "\x1b[C";  break;   /* Right arrow   */
+        case 0x4B: seq = "\x1b[D";  break;   /* Left arrow    */
+        case 0x47: seq = "\x1b[H";  break;   /* Home          */
+        case 0x4F: seq = "\x1b[F";  break;   /* End           */
+        case 0x53: seq = "\x1b[3~"; break;   /* Delete        */
+        case 0x49: seq = "\x1b[5~"; break;   /* Page Up       */
+        case 0x51: seq = "\x1b[6~"; break;   /* Page Down     */
+        }
+        if (seq)
+            push_escape(seq);
+        return;
+    }
 
     /* Modifier keys */
     switch (code) {

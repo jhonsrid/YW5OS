@@ -22,7 +22,9 @@
 #include "elf.h"
 #include "uart.h"
 #include "gdt.h"
-#include "bga.h"
+#include "fbinfo.h"
+#include "vga_mode13.h"
+#include "opl3.h"
 
 extern int console_readraw(void);
 
@@ -537,10 +539,14 @@ static int sys_exec(const char *path, char **argv)
         *(uint32 *)dst = 0xFFFFFFFFu;   /* fake return address */
     }
 
-    /* Switch address space, free the old. */
+    /* Switch address space, free the old. The Mode X user mapping
+       (if any) lived in the old pgdir and is now gone, so release
+       it — the new program will need to call sys_fbmap again to
+       acquire the framebuffer if it wants graphics. */
     pde_t *oldpg = curproc->pgdir;
     curproc->pgdir = newpg;
     curproc->sz    = newsz;
+    proc_release_fb(curproc);
 
     curproc->tf->eip     = entry_addr;
     curproc->tf->useresp = vsp;
@@ -681,43 +687,25 @@ void syscall(struct trapframe *tf)
         tf->eax = uptime_us();
         break;
     case SYS_fbvsync: {
-        /*
-         * Frame-pacing wait. Two paths I tried first didn't work:
+        /* Wait for the rising edge of VGA vretrace by polling VGA
+         * Input Status #1 (port 0x3DA) bit 3. We wait for an
+         * in-progress retrace to end (1->0) then for the next
+         * retrace to start (0->1) so the caller is guaranteed to
+         * be at the *start* of vblank, not somewhere in the middle.
          *
-         *   1. Polling the legacy VGA Input Status Register #1 bit 3
-         *      (port 0x3DA) for the vretrace edge — QEMU's std-vga
-         *      uses "dumb retrace" mode which just toggles the bit on
-         *      each read, returning at random times (±10 ms variance).
-         *
-         *   2. hlt-sleeping on PIT ticks to idle the CPU coarsely —
-         *      under TCG the timer-IRQ + scheduler-yield round trip
-         *      adds 5–20 ms of unpredictable overhead, so wakes were
-         *      arriving 10–30 ms late instead of the expected 10 ms.
-         *
-         * What works: a plain busy-spin on the in-kernel uptime_us(),
-         * which is just a function call (no syscall trap), so it
-         * iterates at sub-microsecond resolution. The flip happens at
-         * deterministic, evenly-spaced intervals — not phase-locked to
-         * the host display (which would need virtio-gpu) but at least
-         * jitter-free, which removes the tearing artefacts that were
-         * showing up as flicker on the moving ball.
-         */
-        static uint32 next_target;
-
-        /* Re-enable interrupts so the PIT can keep ticking — uptime_us
-           depends on `ticks` which is bumped by the IRQ handler, and
-           the monotonic clamp would otherwise pin uptime_us at the top
-           of the current period and the loop would spin forever. */
+         * Each loop is bounded by an uptime_us deadline of ~33 ms
+         * (two frames) — without that, a card whose CRTC isn't
+         * actually driving the retrace bit would hang the kernel
+         * forever inside a syscall. */
         sti();
-
-        uint32 now = uptime_us();
-        if (next_target == 0 || (int32)(now - next_target) > 100000)
-            next_target = now;
-        next_target += 16667;             /* ~60 Hz */
-
-        while ((int32)(uptime_us() - next_target) < 0)
-            ;
-
+        uint32 deadline = uptime_us() + 33000;
+        while ((inb(0x3DA) & 0x08) != 0) {
+            if ((int32)(uptime_us() - deadline) >= 0) break;
+        }
+        deadline = uptime_us() + 33000;
+        while ((inb(0x3DA) & 0x08) == 0) {
+            if ((int32)(uptime_us() - deadline) >= 0) break;
+        }
         cli();
         tf->eax = 0;
         break;
@@ -832,17 +820,33 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_fbmap: {
-        /* Install the framebuffer mapping in the user's pgdir at a
-           fixed VA above the heap, well below KERNBASE. Returns user
-           VA, or -1. The hard work (BGA LFB vs. VBE RAM shadow,
-           caching attributes, etc.) lives in bga.c's fb_map_to_user. */
-        if (fb_get_phys_addr() == 0) { tf->eax = (uint32)-1; break; }
-        uint32 fb_va = 0xA0000000;
-        if (fb_map_to_user(curproc->pgdir, fb_va) < 0) {
-            tf->eax = (uint32)-1;
-        } else {
-            tf->eax = fb_va;
+        /* Enter VGA Mode 13h (320x200x256 linear) and map the VGA
+         * memory window (0xA0000..0xAFFFF, 64 KiB) into the user's
+         * address space. Chain-4 addressing makes this look like a
+         * flat 64,000-byte buffer to the CPU: the user can do
+         *   ((unsigned char *)fb)[y * 320 + x] = colour;
+         * for per-pixel writes, or memset for solid fills. */
+        if (curproc->fb_mapped) {
+            tf->eax = 0xA0000000u;
+            break;
         }
+
+        uint32 fb_va = 0xA0000000u;
+        for (uint32 off = 0; off < VGA_MEMORY_SIZE; off += 4096) {
+            if (mappages(curproc->pgdir, fb_va + off, 4096,
+                         VGA_MEMORY_PHYS + off,
+                         PTE_W | PTE_U | PTE_PCD) < 0) {
+                tf->eax = (uint32)-1;
+                goto fbmap_done;
+            }
+        }
+
+        vga_enter_mode13();
+        vga_palette_setup_332();
+
+        curproc->fb_mapped = 1;
+        tf->eax = fb_va;
+fbmap_done:
         break;
     }
     case SYS_fbinfo: {
@@ -851,15 +855,33 @@ void syscall(struct trapframe *tf)
             tf->eax = (uint32)-1;
             break;
         }
-        if (fb_get_phys_addr() == 0) { tf->eax = (uint32)-1; break; }
-        fb_get_info(uinfo);
+        uinfo->width  = VGA_MODE13_WIDTH;
+        uinfo->height = VGA_MODE13_HEIGHT;
+        uinfo->pitch  = VGA_MODE13_PITCH;
+        uinfo->bpp    = 8;
+        uinfo->size   = VGA_MODE13_BYTES;
         tf->eax = 0;
         break;
     }
     case SYS_fbflip:
-        fb_flip();
+        /* Mode 13h has no hardware page flipping (one screen fits
+         * in the 64 KiB CPU window, no second buffer in VRAM).
+         * Userland that wants double buffering allocates its own
+         * back buffer in regular RAM and memcpys it to the LFB on
+         * each frame, optionally vsync-locked via fbvsync. */
         tf->eax = 0;
         break;
+    case SYS_opl3: {
+        /* Single OPL3 register write. reg is 9-bit (bit 8 selects
+         * the second register bank, OPL3-only). val is 8-bit. The
+         * chip is initialised lazily on first call so the user
+         * doesn't need a separate init syscall. */
+        if (!opl3_is_initted())
+            opl3_init();
+        opl3_write((int)A0(tf), (int)A1(tf));
+        tf->eax = 0;
+        break;
+    }
     default:
         printf("pid %d: unknown syscall %u\n", curproc->pid, num);
         tf->eax = (uint32)-1;

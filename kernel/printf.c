@@ -8,27 +8,23 @@
 #include "types.h"
 #include "uart.h"
 #include "printf.h"
-#include "bga.h"
 
 typedef __builtin_va_list va_list;
 #define va_start(ap, last) __builtin_va_start(ap, last)
 #define va_arg(ap, type)   __builtin_va_arg(ap, type)
 #define va_end(ap)         __builtin_va_end(ap)
 
-extern void vga_text_putc(int c);   /* vga_text.c — always works */
+extern void vga_text_putc(int c);   /* vga_text.c */
 
 /* Output one character to every kernel console:
  *   - UART, for host-side capture (when 86Box COM1 is routed)
- *   - VGA text mode at 0xB8000, guaranteed-on after BIOS POST
- *   - Graphical framebuffer text console, after fb_console_init runs
- * The VGA and framebuffer sinks are both no-ops early in boot (the
- * VGA buffer is just live memory, and fb_putc guards on fb_kva_ptr),
- * so calling all three from the first printf is safe. */
+ *   - VGA text mode at 0xB8000, the kernel's only on-screen output
+ * The VGA text buffer is live memory present from BIOS handoff, so
+ * calling vga_text_putc is safe from the very first printf. */
 static void kputc(int c)
 {
     uart_putc((char)c);
     vga_text_putc(c);
-    fb_putc(c);
 }
 
 static void kputs(const char *s)

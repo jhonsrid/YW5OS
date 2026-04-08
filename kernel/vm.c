@@ -157,21 +157,30 @@ void switchuvm(struct proc *p)
 /*
  * freevm - Free a user page directory and all the user pages it maps.
  *
- * MMIO mappings (e.g. the framebuffer LFB at 0xFD000000) are NOT kalloc-
- * owned, so we skip any PTE whose physical address is outside the RAM
- * region [0, PHYSTOP). The leaf page table itself is always kalloc'd.
+ * Some user mappings point at memory the kernel didn't kalloc:
+ *   - High MMIO (e.g. the old BGA LFB at 0xFD000000): pa >= PHYSTOP.
+ *   - Low device memory (VGA window at 0xA0000, etc.): pa is below
+ *     PHYSTOP but also below the start of the kalloc heap.
+ * Both classes have to be skipped when tearing down the page dir,
+ * otherwise kfree's range check trips a panic. The leaf page tables
+ * themselves are always kalloc'd, so they're always freed.
  */
 void freevm(pde_t *pgdir)
 {
     if (pgdir == 0)
         return;
+    /* Linker symbol — value is fixed at link time, so cache the
+       physical-address conversion across freevm calls. */
+    static uint32 heap_start_pa;
+    if (heap_start_pa == 0)
+        heap_start_pa = PGROUNDUP((uint32)__end) - KERNBASE;
     for (uint32 i = 0; i < PDX(KERNBASE); i++) {
         if (pgdir[i] & PTE_P) {
             pte_t *pgtab = (pte_t *)P2V(PTE_ADDR(pgdir[i]));
             for (int j = 0; j < 1024; j++) {
                 if (pgtab[j] & PTE_P) {
                     uint32 pa = PTE_ADDR(pgtab[j]);
-                    if (pa < PHYSTOP)
+                    if (pa >= heap_start_pa && pa < PHYSTOP)
                         kfree(P2V(pa));
                 }
             }

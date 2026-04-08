@@ -114,5 +114,6 @@ struct trapframe {
 #define SYS_uptime_us 38
 #define SYS_shutdown 39
 #define SYS_fbvsync  40
+#define SYS_opl3     41
 
 void trap(struct trapframe *tf);
