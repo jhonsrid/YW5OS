@@ -91,10 +91,14 @@ static void clear_to_bg(void)
 
 #define BALL_NLAT   4
 #define BALL_NLON   8
+#define COV_MAX     16              /* 4x4 supersamples per pixel */
 
-static unsigned char ball_inside[BALL_D][BALL_D];
-static unsigned char ball_lat   [BALL_D][BALL_D];
-static unsigned char ball_lon   [BALL_D][BALL_D];
+/* ball_cov: 0 = outside, COV_MAX = fully inside, in between = edge.
+ * The edge pixels get alpha-blended with the background in 3-3-2
+ * RGB space at draw time so the silhouette is anti-aliased. */
+static unsigned char ball_cov[BALL_D][BALL_D];
+static unsigned char ball_lat[BALL_D][BALL_D];
+static unsigned char ball_lon[BALL_D][BALL_D];
 
 static int isqrt_i(int n)
 {
@@ -127,16 +131,29 @@ static int atan2_256(int y, int x)
 static void init_ball_tables(void)
 {
     const int r2 = BALL_R * BALL_R;
+    const int r2_64 = 64 * r2;
     for (int dy = -BALL_R; dy <= BALL_R; dy++) {
         for (int dx = -BALL_R; dx <= BALL_R; dx++) {
-            int d2 = dx * dx + dy * dy;
             int iy = dy + BALL_R, ix = dx + BALL_R;
-            if (d2 > r2) {
-                ball_inside[iy][ix] = 0;
-                continue;
+
+            /* 4x4 supersample for coverage. Sub-sample offsets are
+               (-3, -1, 1, 3) / 8 in pixel units; multiplied by 8 they
+               become integers, and the radius² test stays integer. */
+            int cov = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                int fy8 = 8 * dy + 2 * sy - 3;
+                for (int sx = 0; sx < 4; sx++) {
+                    int fx8 = 8 * dx + 2 * sx - 3;
+                    if (fx8 * fx8 + fy8 * fy8 <= r2_64)
+                        cov++;
+                }
             }
-            ball_inside[iy][ix] = 1;
-            int nz = isqrt_i(r2 - d2);
+            ball_cov[iy][ix] = (unsigned char)cov;
+
+            /* Lat/lon are only used for interior shading, but it's
+               cheaper to just always compute them than to gate. */
+            int d2 = dx * dx + dy * dy;
+            int nz = (d2 <= r2) ? isqrt_i(r2 - d2) : 0;
             int lat = (dy + BALL_R) * BALL_NLAT / BALL_D;
             if (lat >= BALL_NLAT) lat = BALL_NLAT - 1;
             ball_lat[iy][ix] = (unsigned char)lat;
@@ -145,22 +162,71 @@ static void init_ball_tables(void)
     }
 }
 
+/* Blend two 3-3-2 palette indices in `cov`/COV_MAX proportions.
+ * Unpacks each into a full 8-bit-per-channel value, lerps, then
+ * re-packs. Loses some precision in the blue channel (only 2 bits)
+ * but the eye doesn't notice on a 32-pixel sphere. */
+static unsigned char blend332(unsigned char fg, unsigned char bg, int cov)
+{
+    int inv = COV_MAX - cov;
+    int fr = fg & 0xE0;
+    int fgg = (fg & 0x1C) << 3;
+    int fb = (fg & 0x03) << 6;
+    int br = bg & 0xE0;
+    int bgg = (bg & 0x1C) << 3;
+    int bb = (bg & 0x03) << 6;
+    int nr = (fr  * cov + br  * inv) / COV_MAX;
+    int ng = (fgg * cov + bgg * inv) / COV_MAX;
+    int nb = (fb  * cov + bb  * inv) / COV_MAX;
+    return (unsigned char)((nr & 0xE0) | ((ng & 0xE0) >> 3) | ((nb & 0xC0) >> 6));
+}
+
 static void draw_ball(int cx, int cy, int spin,
                       unsigned char col_a, unsigned char col_b)
 {
+    /* Wedge AA: each lon-wedge is 256/NLON = 32 lon units wide. Within
+     * `aa_w` units of either boundary we lerp the current wedge color
+     * with its neighbor (always the *other* checker color, since the
+     * pattern alternates in parity). The transition is centered on
+     * the boundary so frac=0 and frac=31 both give a 50/50 blend. */
+    const int wedge_w = 256 / BALL_NLON;        /* 32 */
+    const int aa_w    = 2;                       /* half-width in lon units */
+
     for (int dy = -BALL_R; dy <= BALL_R; dy++) {
         int py = cy + dy;
         if (py < 0 || py >= H) continue;
         int iy = dy + BALL_R;
         for (int dx = -BALL_R; dx <= BALL_R; dx++) {
             int ix = dx + BALL_R;
-            if (!ball_inside[iy][ix]) continue;
+            int cov = ball_cov[iy][ix];
+            if (cov == 0) continue;
             int px = cx + dx;
             if (px < 0 || px >= W) continue;
-            int lon = ((int)ball_lon[iy][ix] + spin) & 0xFF;
-            int lon_band = (lon * BALL_NLON) >> 8;
-            int parity = (ball_lat[iy][ix] + lon_band) & 1;
-            back[py * W + px] = parity ? col_a : col_b;
+
+            int lon   = ((int)ball_lon[iy][ix] + spin) & 0xFF;
+            int wedge = lon / wedge_w;
+            int frac  = lon - wedge * wedge_w;          /* 0..31 */
+            int parity = (ball_lat[iy][ix] + wedge) & 1;
+            unsigned char fg_curr = parity ? col_a : col_b;
+            unsigned char fg = fg_curr;
+
+            if (frac < aa_w || frac >= wedge_w - aa_w) {
+                unsigned char fg_other = parity ? col_b : col_a;
+                int curr_w;
+                if (frac < aa_w)
+                    curr_w = COV_MAX / 2 + (frac * (COV_MAX / 2)) / aa_w;
+                else {
+                    int over = frac - (wedge_w - aa_w);
+                    curr_w = COV_MAX - ((over + 1) * (COV_MAX / 2)) / aa_w;
+                }
+                fg = blend332(fg_curr, fg_other, curr_w);
+            }
+
+            int idx = py * W + px;
+            if (cov == COV_MAX)
+                back[idx] = fg;
+            else
+                back[idx] = blend332(fg, back[idx], cov);
         }
     }
 }
