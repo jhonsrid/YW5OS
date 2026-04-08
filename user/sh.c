@@ -6,8 +6,9 @@
  *   - Pipes: cmd1 | cmd2
  *   - Output redirect: cmd > file, cmd >> file
  *   - Input redirect: cmd < file
+ *   - Background jobs: cmd &
  *   - Shell scripts: sh script.sh or ./script.sh (reads lines and executes)
- *   - Builtins: cd, export, env
+ *   - Builtins: cd, export, env, jobs, fg, bg
  */
 
 #include "ulib.h"
@@ -15,8 +16,92 @@
 #define MAXARGS 10
 #define MAXLINE 256
 #define HISTSIZE 32
+#define MAXJOBS  8
 
 static int last_status;  /* Exit status of last command ($?) */
+
+/* ---- Background-job table ---- *
+ *
+ * Each entry tracks one shell-launched background pipeline. We don't
+ * have process groups, so a "job" here is a single pid (the head of
+ * the pipeline) — pipelines run in background as a unit because the
+ * shell forks one helper that internally waits on both halves before
+ * returning, but in practice the shell itself only knows about the
+ * top-level pid. Good enough for the bg/fg/jobs UX.
+ *
+ * job_id is what the user sees as `[N]` and is independent of pid;
+ * it gets reused as slots free up. 0 means "free slot".
+ */
+typedef struct {
+    int  job_id;
+    int  pid;
+    char cmd[MAXLINE];
+} job_t;
+
+static job_t jobs_tbl[MAXJOBS];
+static int   next_job_id = 1;
+
+static int jobs_add(int pid, const char *cmd)
+{
+    for (int i = 0; i < MAXJOBS; i++) {
+        if (jobs_tbl[i].job_id == 0) {
+            jobs_tbl[i].job_id = next_job_id++;
+            jobs_tbl[i].pid    = pid;
+            strncpy(jobs_tbl[i].cmd, cmd, MAXLINE - 1);
+            jobs_tbl[i].cmd[MAXLINE - 1] = 0;
+            return jobs_tbl[i].job_id;
+        }
+    }
+    return -1;
+}
+
+static int jobs_find_by_id(int id)
+{
+    for (int i = 0; i < MAXJOBS; i++)
+        if (jobs_tbl[i].job_id == id)
+            return i;
+    return -1;
+}
+
+static int jobs_find_last(void)
+{
+    int best_idx = -1, best_id = 0;
+    for (int i = 0; i < MAXJOBS; i++) {
+        if (jobs_tbl[i].job_id > best_id) {
+            best_id = jobs_tbl[i].job_id;
+            best_idx = i;
+        }
+    }
+    return best_idx;
+}
+
+static void jobs_remove(int idx)
+{
+    jobs_tbl[idx].job_id = 0;
+    jobs_tbl[idx].pid    = 0;
+    jobs_tbl[idx].cmd[0] = 0;
+}
+
+/* Reap any background jobs that have finished and announce them.
+ * Called at every prompt cycle. Uses non-blocking waitnh so the
+ * prompt isn't delayed while jobs are still running. */
+static void jobs_reap(void)
+{
+    for (;;) {
+        int st;
+        int pid = waitnh(&st);
+        if (pid <= 0)
+            return;
+        for (int i = 0; i < MAXJOBS; i++) {
+            if (jobs_tbl[i].job_id && jobs_tbl[i].pid == pid) {
+                printf("[%d]+ Done    %s\n",
+                       jobs_tbl[i].job_id, jobs_tbl[i].cmd);
+                jobs_remove(i);
+                break;
+            }
+        }
+    }
+}
 
 /* ---- Command history ---- */
 static char history[HISTSIZE][MAXLINE];
@@ -211,7 +296,8 @@ parse_cmd(char *line, char **argv, int *argc, char **infile, char **outfile)
     return s;
 }
 
-static void runcmd(char *line);
+static void runcmd(char *line, int bg);
+static void dispatch_line(char *line);
 
 /* Expand $? in a command line */
 static void
@@ -275,7 +361,7 @@ run_script(const char *path)
             if (pos > 0 && line[0] != '#') {
                 char expanded[MAXLINE];
                 expand_vars(line, expanded, MAXLINE);
-                runcmd(expanded);
+                dispatch_line(expanded);
             }
             pos = 0;
         } else if (pos < MAXLINE - 1) {
@@ -287,14 +373,32 @@ run_script(const char *path)
         if (line[0] != '#') {
             char expanded[MAXLINE];
             expand_vars(line, expanded, MAXLINE);
-            runcmd(expanded);
+            dispatch_line(expanded);
         }
     }
     close(fd);
 }
 
+/* Detect a trailing `&` (allowing whitespace before/after) and strip
+ * it. Returns 1 if the command should run in background. */
+static int
+strip_background(char *line)
+{
+    int n = strlen(line);
+    while (n > 0 && (line[n-1] == ' ' || line[n-1] == '\t' ||
+                     line[n-1] == '\n' || line[n-1] == '\r'))
+        line[--n] = 0;
+    if (n > 0 && line[n-1] == '&') {
+        line[--n] = 0;
+        while (n > 0 && (line[n-1] == ' ' || line[n-1] == '\t'))
+            line[--n] = 0;
+        return 1;
+    }
+    return 0;
+}
+
 static void
-runcmd(char *line)
+runcmd(char *line, int bg)
 {
     char *argv[MAXARGS + 1];
     int argc;
@@ -304,6 +408,28 @@ runcmd(char *line)
     char *pipe_pos = strchr(line, '|');
 
     if (pipe_pos) {
+        /* Background pipelines: wrap the entire pipe in one extra
+           fork so the shell only has to track a single pid. The
+           wrapper child runs the pipeline in foreground (waits on
+           both halves) and exits when both are done. */
+        if (bg) {
+            char saved[MAXLINE];
+            strncpy(saved, line, MAXLINE - 1);
+            saved[MAXLINE - 1] = 0;
+            int wpid = fork();
+            if (wpid == 0) {
+                runcmd(line, 0);
+                exit(0);
+            }
+            if (wpid > 0) {
+                int id = jobs_add(wpid, saved);
+                printf("[%d] %d\n", id, wpid);
+            } else {
+                printf("sh: fork failed\n");
+            }
+            return;
+        }
+
         /* Split at pipe */
         *pipe_pos = 0;
         char *left = line;
@@ -321,7 +447,7 @@ runcmd(char *line)
             dup(pfd[1]);
             close(pfd[0]);
             close(pfd[1]);
-            runcmd(left);
+            runcmd(left, 0);
             exit(0);
         }
 
@@ -331,7 +457,7 @@ runcmd(char *line)
             dup(pfd[0]);
             close(pfd[0]);
             close(pfd[1]);
-            runcmd(right);
+            runcmd(right, 0);
             exit(0);
         }
 
@@ -375,6 +501,102 @@ runcmd(char *line)
         char **e = environ_get();
         for (int i = 0; e[i]; i++)
             printf("%s\n", e[i]);
+        return;
+    }
+    if (strcmp(argv[0], "jobs") == 0) {
+        int any = 0;
+        for (int i = 0; i < MAXJOBS; i++) {
+            if (jobs_tbl[i].job_id) {
+                printf("[%d] %d Running %s\n",
+                       jobs_tbl[i].job_id, jobs_tbl[i].pid,
+                       jobs_tbl[i].cmd);
+                any = 1;
+            }
+        }
+        if (!any)
+            printf("(no jobs)\n");
+        return;
+    }
+    if (strcmp(argv[0], "fg") == 0) {
+        int idx;
+        if (argc >= 2) {
+            int id = atoi(argv[1][0] == '%' ? argv[1] + 1 : argv[1]);
+            idx = jobs_find_by_id(id);
+            if (idx < 0) {
+                printf("fg: %s: no such job\n", argv[1]);
+                return;
+            }
+        } else {
+            idx = jobs_find_last();
+            if (idx < 0) {
+                printf("fg: no current job\n");
+                return;
+            }
+        }
+        int pid = jobs_tbl[idx].pid;
+        printf("%s\n", jobs_tbl[idx].cmd);
+        /* Block until the foregrounded job exits, then drop it from
+           the table. waitpid loops on wait2 internally so it'll skip
+           past any *other* zombies that show up first. */
+        waitpid(pid, &last_status, 0);
+        jobs_remove(idx);
+        return;
+    }
+    if (strcmp(argv[0], "bg") == 0) {
+        /* No SIGSTOP/SIGCONT support yet, so there are never any
+           stopped jobs to resume. Print the standard message so
+           scripts that probe for it get a sensible response. */
+        printf("bg: no stopped jobs\n");
+        return;
+    }
+    if (strcmp(argv[0], "kill") == 0) {
+        /* Usage: kill [-N | -SIGNAME] PID|%JOB ...
+         *
+         * Default signal is SIGTERM. The leading flag (if any)
+         * accepts either a numeric signal (-9, -15) or one of the
+         * common names (-INT, -TERM, -KILL, -HUP, -QUIT). PID args
+         * may be a literal pid or %N to look up a shell background
+         * job by id. */
+        int sig = SIGTERM;
+        int i = 1;
+        if (i < argc && argv[i][0] == '-') {
+            const char *s = argv[i] + 1;
+            if      (strcmp(s, "INT")  == 0) sig = SIGINT;
+            else if (strcmp(s, "TERM") == 0) sig = SIGTERM;
+            else if (strcmp(s, "KILL") == 0) sig = SIGKILL;
+            else if (strcmp(s, "HUP")  == 0) sig = SIGHUP;
+            else if (strcmp(s, "QUIT") == 0) sig = SIGQUIT;
+            else if (s[0] >= '0' && s[0] <= '9') sig = atoi(s);
+            else {
+                printf("kill: unknown signal %s\n", argv[i]);
+                return;
+            }
+            i++;
+        }
+        if (i >= argc) {
+            printf("usage: kill [-SIG] PID|%%JOB ...\n");
+            return;
+        }
+        for (; i < argc; i++) {
+            int pid;
+            if (argv[i][0] == '%') {
+                int id = atoi(argv[i] + 1);
+                int idx = jobs_find_by_id(id);
+                if (idx < 0) {
+                    printf("kill: %s: no such job\n", argv[i]);
+                    continue;
+                }
+                pid = jobs_tbl[idx].pid;
+            } else {
+                pid = atoi(argv[i]);
+                if (pid <= 0) {
+                    printf("kill: %s: invalid pid\n", argv[i]);
+                    continue;
+                }
+            }
+            if (kill(pid, sig) < 0)
+                printf("kill: %d: no such process\n", pid);
+        }
         return;
     }
 
@@ -433,10 +655,25 @@ runcmd(char *line)
         printf("sh: %s: command not found\n", argv[0]);
         exit(1);
     } else if (pid > 0) {
-        wait2(&last_status);
+        if (bg) {
+            int id = jobs_add(pid, line);
+            printf("[%d] %d\n", id, pid);
+        } else {
+            wait2(&last_status);
+        }
     } else {
         printf("sh: fork failed\n");
     }
+}
+
+/* Top-level entry: strip trailing `&`, then dispatch. */
+static void
+dispatch_line(char *line)
+{
+    int bg = strip_background(line);
+    if (line[0] == 0)
+        return;
+    runcmd(line, bg);
 }
 
 int main(int argc, char **argv)
@@ -449,6 +686,10 @@ int main(int argc, char **argv)
     if (!getenv("HOME"))  setenv("HOME", "/");
 
     for (;;) {
+        /* Reap any background jobs that finished while we were
+           idle, and announce them, before drawing the next prompt. */
+        jobs_reap();
+
         printf("$ ");
         if (readline(buf, MAXLINE) == NULL)
             break;
@@ -459,7 +700,7 @@ int main(int argc, char **argv)
 
         char expanded[MAXLINE];
         expand_vars(buf, expanded, MAXLINE);
-        runcmd(expanded);
+        dispatch_line(expanded);
     }
     return 0;
 }

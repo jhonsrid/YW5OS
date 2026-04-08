@@ -64,6 +64,7 @@ SYSCALL5(fbvsync,   40)
 SYSCALL5(opl3,      41)
 SYSCALL5(usleep,    42)
 SYSCALL5(fbpresent, 43)
+SYSCALL5(waitnh,    44)
 SYSCALL5(signal,   29)
 SYSCALL5(sigreturn,30)
 

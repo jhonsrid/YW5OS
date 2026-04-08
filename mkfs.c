@@ -480,6 +480,11 @@ int main(int argc, char *argv[])
     mkfs_addfile(testdir, "test_perms.sh", "tests/test_perms.sh");
     mkfs_addfile(testdir, "test_dev.sh", "tests/test_dev.sh");
 
+    /* Create /media with sample audio assets. */
+    printf("mkfs: creating /media\n");
+    uint32 mediadir = mkfs_mkdir(rootino, "media");
+    mkfs_addfile(mediadir, "demo.vgm", "demo.vgm");
+
     /* Write bitmap */
     balloc(freeblock);
 

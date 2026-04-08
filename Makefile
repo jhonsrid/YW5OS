@@ -48,7 +48,8 @@ USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
               user/_mkdir user/_rm user/_wc user/_pwd user/_sleep \
               user/_chmod user/_more user/_date user/_clear \
               user/_memtest user/_runtests \
-              user/_beep user/_play user/_opltest \
+              user/_beep user/_play user/_opltest user/_vgmplay \
+              user/_stress \
               user/_gfxtest user/_bounce \
               user/_shutdown \
               user/_tcc

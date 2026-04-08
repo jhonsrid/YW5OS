@@ -592,6 +592,9 @@ void syscall(struct trapframe *tf)
     case SYS_wait2:
         tf->eax = (uint32)wait2((int *)A0(tf));
         break;
+    case SYS_waitnh:
+        tf->eax = (uint32)wait_nohang((int *)A0(tf));
+        break;
     case SYS_write:
         tf->eax = (uint32)sys_write((int)A0(tf), (char *)A1(tf), (int)A2(tf));
         break;
@@ -716,7 +719,7 @@ void syscall(struct trapframe *tf)
         if ((int32)(next - now) > 1000) {
             uint32 target = next - 500;
             while ((int32)(uptime_us() - target) < 0) {
-                if (curproc->killed) break;
+                if (curproc->killed || curproc->pending_sig) break;
                 yield();
             }
         }
@@ -949,7 +952,7 @@ fbmap_done:
         if ((int32)(next - now) > 1000) {
             uint32 target = next - 500;
             while ((int32)(uptime_us() - target) < 0) {
-                if (curproc->killed) break;
+                if (curproc->killed || curproc->pending_sig) break;
                 yield();
             }
         }
@@ -998,8 +1001,17 @@ fbmap_done:
         uint32 us = A0(tf);
         uint32 target = uptime_us() + us;
         while ((int32)(uptime_us() - target) < 0) {
-            if (curproc->killed)
+            if (curproc->killed || curproc->pending_sig)
                 break;
+            /* sti before yield so any pending hardware IRQ (timer,
+               UART RX, SB16, etc.) gets a chance to fire while we're
+               briefly in the kernel-mode tail of usleep. Without this
+               the whole yield loop runs with IF=0 (interrupt gates
+               clear IF on entry, scheduler holds cli around swtch),
+               which would deadlock anything else that needs an IRQ
+               to make progress — e.g. the shell waiting on UART RX
+               while a backgrounded `sleep N &` is in the loop. */
+            sti();
             yield();
         }
         tf->eax = 0;

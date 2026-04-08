@@ -148,7 +148,17 @@ extern void tss_set_kstack(uint32 esp0);
 
 void switchuvm(struct proc *p)
 {
-    if (p == 0 || p->pgdir == 0 || p->kstack == 0)
+    if (p == 0) {
+        /* Scheduler is between processes. Drop CR3 to the kernel
+         * master pgdir so we don't keep pointing at whatever proc
+         * ran last — that proc might be a zombie whose pgdir page
+         * gets freed by the next wait() and reused by kalloc, at
+         * which point any kernel access from this CPU faults. The
+         * master pgdir is static .bss and can never be freed. */
+        lcr3(V2P(kpgdir));
+        return;
+    }
+    if (p->pgdir == 0 || p->kstack == 0)
         return;
     tss_set_kstack((uint32)p->kstack + 4096);    /* top of kstack */
     lcr3(V2P(p->pgdir));

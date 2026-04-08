@@ -82,6 +82,7 @@ int   fork(void);
 void  exit(int status) __attribute__((noreturn));
 int   wait(void);
 int   wait2(int *status);
+int   wait_nohang(int *status);
 
 void  sleep(void *chan);
 void  wakeup(void *chan);

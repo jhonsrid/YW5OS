@@ -79,6 +79,20 @@ static inline void write_eflags(uint32 v)
 
 #define FL_IF 0x00000200    /* Interrupt enable flag */
 
+static inline uint32 rcr2(void)
+{
+    uint32 v;
+    __asm__ volatile("movl %%cr2, %0" : "=r"(v));
+    return v;
+}
+
+static inline uint32 rcr3(void)
+{
+    uint32 v;
+    __asm__ volatile("movl %%cr3, %0" : "=r"(v));
+    return v;
+}
+
 /* ---- Descriptor table loaders ---- */
 
 struct desc_ptr {

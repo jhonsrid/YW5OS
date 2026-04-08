@@ -107,5 +107,17 @@ void trap(struct trapframe *tf)
     printf("\n*** trap %u (%s) err=0x%x eip=0x%x cs=0x%x eflags=0x%x ***\n",
            tf->trapno, exc_name(tf->trapno),
            tf->err, tf->eip, tf->cs, tf->eflags);
+    if (tf->trapno == T_PGFLT)
+        printf("    cr2=0x%x cr3=0x%x  (P=%u W=%u U=%u I=%u)\n",
+               rcr2(), rcr3(),
+               (tf->err >> 0) & 1,
+               (tf->err >> 1) & 1,
+               (tf->err >> 2) & 1,
+               (tf->err >> 4) & 1);
+    if (curproc)
+        printf("    curproc pid=%d state=%d pgdir=0x%x\n",
+               curproc->pid, curproc->state, (uint32)curproc->pgdir);
+    else
+        printf("    curproc=0 (in scheduler)\n");
     panic("unhandled trap in kernel");
 }

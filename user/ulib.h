@@ -63,6 +63,7 @@ int   exec(const char *path, char **argv);
 void  exit(int status) __attribute__((noreturn));
 int   wait(void);
 int   wait2(int *status);
+int   waitnh(int *status);   /* non-blocking: 0 if no zombie, -1 if no kids */
 int   waitpid(int pid, int *status, int options);
 int   pipe(int *fds);
 int   dup(int fd);

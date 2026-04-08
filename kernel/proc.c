@@ -139,8 +139,18 @@ void scheduler(void)
     scheduler_ctx = &dummy_ctx;
 
     for (;;) {
-        sti();
+        /* Hold IRQs off across the entire scan + context switch. swtch
+         * is not atomic w.r.t. interrupts: the push/pop sequence walks
+         * esp, and if an IRQ fires mid-swtch the CPU pushes the trap
+         * frame onto whatever esp points at right now — clobbering the
+         * saved-register slots the matching popl's are about to read.
+         * That manifests as garbage in edi/esi/ebx/ebp on the way back
+         * into the scheduler. xv6 normally avoids this by holding the
+         * ptable lock across swtch (cli is implicit in spinlocks); we
+         * have no SMP lock, so we just cli explicitly. */
+        cli();
 
+        int found = 0;
         for (int i = 0; i < NPROC; i++) {
             struct proc *p = &proctable[i];
             if (p->state != RUNNABLE)
@@ -153,10 +163,16 @@ void scheduler(void)
 
             switchuvm(0);
             curproc = 0;
+            found = 1;
         }
 
-        sti();
-        hlt();
+        if (!found) {
+            /* sti+hlt is the atomic "enable IRQs and wait" pair — the
+               CPU guarantees no interrupt is delivered between the two
+               instructions, so we can't miss a wakeup. */
+            sti();
+            hlt();
+        }
     }
 }
 
@@ -294,37 +310,47 @@ int fork(void)
     return np->pid;
 }
 
+/*
+ * Internal: scan curproc's children, reap any zombie. Returns pid of
+ * the reaped child, 0 if there are children but none ready, or -1 if
+ * the process has no children at all.
+ */
+static int reap_zombie(int *status)
+{
+    int havekids = 0;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *p = &proctable[i];
+        if (p->parent != curproc)
+            continue;
+        havekids = 1;
+        if (p->state == ZOMBIE) {
+            int pid = p->pid;
+            if (status)
+                *status = p->xstate;
+            kfree(p->kstack);
+            p->kstack = 0;
+            if (p->pgdir)
+                uvmfree(p->pgdir, p->sz);
+            p->pgdir   = 0;
+            p->tf      = 0;
+            p->context = 0;
+            p->state   = UNUSED;
+            p->pid     = 0;
+            p->parent  = 0;
+            return pid;
+        }
+    }
+    return havekids ? 0 : -1;
+}
+
 int wait2(int *status)
 {
     for (;;) {
-        int havekids = 0;
-
-        for (int i = 0; i < NPROC; i++) {
-            struct proc *p = &proctable[i];
-            if (p->parent != curproc)
-                continue;
-            havekids = 1;
-            if (p->state == ZOMBIE) {
-                int pid = p->pid;
-                if (status)
-                    *status = p->xstate;
-                kfree(p->kstack);
-                p->kstack = 0;
-                if (p->pgdir)
-                    uvmfree(p->pgdir, p->sz);
-                p->pgdir   = 0;
-                p->tf      = 0;
-                p->context = 0;
-                p->state   = UNUSED;
-                p->pid     = 0;
-                p->parent  = 0;
-                return pid;
-            }
-        }
-
-        if (!havekids || curproc->killed)
+        int r = reap_zombie(status);
+        if (r != 0)
+            return r;
+        if (curproc->killed)
             return -1;
-
         sleep(curproc);
     }
 }
@@ -332,6 +358,15 @@ int wait2(int *status)
 int wait(void)
 {
     return wait2(0);
+}
+
+/* Non-blocking wait: returns the reaped pid, 0 if children exist but
+ * none are zombies yet, or -1 if the process has no children. Used
+ * by the shell to reap finished background jobs without blocking
+ * the prompt. */
+int wait_nohang(int *status)
+{
+    return reap_zombie(status);
 }
 
 int sendsig(int pid, int sig)

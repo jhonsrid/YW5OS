@@ -154,10 +154,19 @@ void sb16_init(void)
     mixer_write(0x80, 0x02);          /* IRQ select: IRQ5 */
     mixer_write(0x81, 0x22);          /* DMA select: ch1 (8-bit) | ch5 (16-bit) */
 
-    /* PCM volumes ~75% */
-    mixer_write(0x22, 0xCC);          /* master L/R */
-    mixer_write(0x32, 0xCC);          /* PCM L */
-    mixer_write(0x33, 0xCC);          /* PCM R */
+    /* All output channels at maximum (0xFF). The SB16 mixer uses
+     * the high 5 bits of these registers (0xF8 = max), so 0xFF and
+     * 0xF8 are equivalent — we write 0xFF for clarity. We program
+     * both the SB16-native registers (0x30/0x31 etc.) and the
+     * SB Pro compat register (0x22) so both code paths see full
+     * volume. The MIDI/FM pair (0x34/0x35) carries the OPL3 output. */
+    mixer_write(0x22, 0xFF);          /* SB Pro compat master L/R */
+    mixer_write(0x30, 0xFF);          /* master L                 */
+    mixer_write(0x31, 0xFF);          /* master R                 */
+    mixer_write(0x32, 0xFF);          /* PCM (voice) L            */
+    mixer_write(0x33, 0xFF);          /* PCM (voice) R            */
+    mixer_write(0x34, 0xFF);          /* MIDI/FM L (OPL3)         */
+    mixer_write(0x35, 0xFF);          /* MIDI/FM R (OPL3)         */
 
     /* 44.1 kHz output sample rate (CD quality, native SB16 rate). */
     dsp_write(0x41);
