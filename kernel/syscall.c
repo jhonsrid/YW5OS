@@ -681,31 +681,58 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_uptime:
-        tf->eax = ticks;
+        /* Centiseconds since boot. The internal `ticks` counter
+         * runs at TICK_HZ Hz (1 ms tick); user space has long
+         * assumed 100 Hz, so divide here to keep the ABI stable. */
+        tf->eax = ticks / 10;
         break;
     case SYS_uptime_us:
         tf->eax = uptime_us();
         break;
     case SYS_fbvsync: {
-        /* Wait for the rising edge of VGA vretrace by polling VGA
-         * Input Status #1 (port 0x3DA) bit 3. We wait for an
-         * in-progress retrace to end (1->0) then for the next
-         * retrace to start (0->1) so the caller is guaranteed to
-         * be at the *start* of vblank, not somewhere in the middle.
+        /* Hybrid sleep+spin vsync.
          *
-         * Each loop is bounded by an uptime_us deadline of ~33 ms
-         * (two frames) — without that, a card whose CRTC isn't
-         * actually driving the retrace bit would hang the kernel
-         * forever inside a syscall. */
+         * Mode 13h's CRTC drives a ~70 Hz vretrace (≈14286 us). The
+         * naive approach — busy-poll port 0x3DA bit 3 — burns up to
+         * a full frame of CPU on every call. Instead we predict the
+         * next vretrace edge from the last one we observed and yield
+         * the CPU until ~500 us before that, then briefly busy-poll
+         * the retrace bit to lock to the actual edge.
+         *
+         * The prediction self-corrects: if the prediction is wrong
+         * (CRTC drift, scheduler jitter, sleep overshoot) the spin
+         * waits at most one full frame, and we resync `last_vblank`
+         * to the observed edge. If the retrace bit never asserts
+         * (e.g. an emulator that doesn't drive it), the bounded spin
+         * exits at the deadline rather than hanging.
+         */
+        static uint32 last_vblank;          /* uptime_us at last edge */
+        const uint32 period_us = 14286;     /* 1/70 s, Mode 13h */
+
         sti();
-        uint32 deadline = uptime_us() + 33000;
+
+        uint32 now = uptime_us();
+        uint32 next = last_vblank + period_us;
+        if ((int32)(next - now) > 1000) {
+            uint32 target = next - 500;
+            while ((int32)(uptime_us() - target) < 0) {
+                if (curproc->killed) break;
+                yield();
+            }
+        }
+
+        /* Drain any in-progress retrace, then wait for the next
+           rising edge. Both spins capped at one full frame. */
+        uint32 deadline = uptime_us() + period_us + 1000;
         while ((inb(0x3DA) & 0x08) != 0) {
             if ((int32)(uptime_us() - deadline) >= 0) break;
         }
-        deadline = uptime_us() + 33000;
+        deadline = uptime_us() + period_us + 1000;
         while ((inb(0x3DA) & 0x08) == 0) {
             if ((int32)(uptime_us() - deadline) >= 0) break;
         }
+        last_vblank = uptime_us();
+
         cli();
         tf->eax = 0;
         break;
@@ -882,6 +909,82 @@ fbmap_done:
         tf->eax = 0;
         break;
     }
+    case SYS_fbpresent: {
+        /* Atomic vsync + dirty-rect blit.
+         *
+         * Sleeps until ~500us before predicted vblank (interrupts on,
+         * can be preempted normally), then cli's and busy-locks to the
+         * actual retrace edge, then blits the rect to the LFB without
+         * preemption. With cli held the timer IRQ can't yank us mid-
+         * blit, so the raster can't catch up to our writes — that's
+         * what was causing the residual tearing in bounce when the
+         * 1 ms tick fell between fbvsync and the blit.
+         *
+         * The blit holds cli for ~50-300us at typical Mode 13h dirty
+         * rect sizes, well below any IRQ deadline we care about.
+         */
+        if (!curproc->fb_mapped) {
+            tf->eax = (uint32)-1;
+            break;
+        }
+        uint32 src_va = A0(tf);
+        int x = (int)A1(tf);
+        int y = (int)A2(tf);
+        int w = (int)A3(tf);
+        int h = (int)A4(tf);
+
+        if (x < 0)                       { w += x; x = 0; }
+        if (y < 0)                       { h += y; y = 0; }
+        if (x + w > VGA_MODE13_WIDTH)    w = VGA_MODE13_WIDTH  - x;
+        if (y + h > VGA_MODE13_HEIGHT)   h = VGA_MODE13_HEIGHT - y;
+        if (w <= 0 || h <= 0) { tf->eax = 0; break; }
+
+        static uint32 last_vblank;
+        const uint32 period_us = 14286;     /* ~1/70 s, Mode 13h */
+
+        sti();
+
+        uint32 now = uptime_us();
+        uint32 next = last_vblank + period_us;
+        if ((int32)(next - now) > 1000) {
+            uint32 target = next - 500;
+            while ((int32)(uptime_us() - target) < 0) {
+                if (curproc->killed) break;
+                yield();
+            }
+        }
+
+        cli();
+
+        /* Lock to the rising vretrace edge. Both spins are bounded
+           by one full frame so an emulator that doesn't drive bit 3
+           can't hang us. */
+        uint32 deadline = uptime_us() + period_us + 1000;
+        while ((inb(0x3DA) & 0x08) != 0) {
+            if ((int32)(uptime_us() - deadline) >= 0) break;
+        }
+        deadline = uptime_us() + period_us + 1000;
+        while ((inb(0x3DA) & 0x08) == 0) {
+            if ((int32)(uptime_us() - deadline) >= 0) break;
+        }
+
+        /* Blit src[y..y+h, x..x+w] → fb[y..y+h, x..x+w] row by row.
+           Both src and the LFB are user mappings of curproc, so
+           CR3 already points the right pgdir for these accesses. */
+        unsigned char *src = (unsigned char *)src_va;
+        unsigned char *fb  = (unsigned char *)0xA0000000u;
+        for (int row = y; row < y + h; row++) {
+            memmove(fb  + row * VGA_MODE13_WIDTH + x,
+                    src + row * VGA_MODE13_WIDTH + x,
+                    w);
+        }
+
+        last_vblank = uptime_us();
+
+        sti();
+        tf->eax = 0;
+        break;
+    }
     case SYS_usleep: {
         /* Sub-second sleep with microsecond resolution.
          *
@@ -890,9 +993,8 @@ fbmap_done:
          * loop yield()s the CPU between checks instead of busy-
          * spinning, so other processes get to run and the CPU can
          * hlt in the idle path. The wake latency is therefore
-         * bounded by the next reschedule (≤ one timer tick = 10 ms
-         * with TICK_HZ=100), and at sub-tick delays we don't yield
-         * at all — we just spin once. */
+         * bounded by the next reschedule (≤ one timer tick = 1 ms
+         * with TICK_HZ=1000). */
         uint32 us = A0(tf);
         uint32 target = uptime_us() + us;
         while ((int32)(uptime_us() - target) < 0) {

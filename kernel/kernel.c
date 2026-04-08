@@ -137,7 +137,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     printf("pic_init...\n");
     pic_init();
 
-    printf("timer_init (100 Hz)...\n");
+    printf("timer_init (1000 Hz)...\n");
     timer_init();
 
     printf("consoleinit / kbd_init / uart RX irq...\n");

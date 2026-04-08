@@ -111,6 +111,8 @@ void  *fbmap(void);
 int   fbinfo(void *info);
 int   fbflip(void);
 int   fbvsync(void);   /* block until next vretrace edge */
+int   fbpresent(const void *src, int x, int y, int w, int h);
+                       /* atomic vsync + dirty-rect blit (tear-free) */
 int   opl3(int reg, int val);  /* OPL3 FM register write (lazy init) */
 int   usleep(unsigned int us); /* sleep N microseconds, yields the CPU */
 

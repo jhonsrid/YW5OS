@@ -248,7 +248,7 @@ The kernel is loaded by QEMU's Multiboot1 loader at physical 0x00100000, then im
 | Boot | Multiboot1, custom higher-half linker script |
 | Memory | 4 KiB PT, 4 MiB PSE for kernel map, KERNBASE=0xC0000000, PHYSTOP=32 MiB |
 | Tasks | TSS-based ring-3 transitions, cdecl swtch.S, IRQ gate cleared IF |
-| Interrupts | i8259 PIC remapped to 0x20–0x2F, i8253 PIT @ 100 Hz, alltraps in vectors.S |
+| Interrupts | i8259 PIC remapped to 0x20–0x2F, i8253 PIT @ 1000 Hz, alltraps in vectors.S |
 | Console in | i8042 PS/2 (IRQ1) + 16550 UART COM1 (IRQ4) |
 | Console out | 16550 UART COM1 (polled) |
 | Disk | ATA PIO primary master |

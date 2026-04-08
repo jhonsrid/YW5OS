@@ -105,9 +105,8 @@ user/_%: user/%.o $(USER_COMMON) user/user.ld
 user/_%: user/%cmd.o $(USER_COMMON) user/user.ld
 	$(LD) $(LDFLAGS) -T user/user.ld -o $@ $(USER_COMMON) $<
 
-# bounce uses the reusable dirty-rect tracker
-user/_bounce: user/bounce.o user/dirty.o $(USER_COMMON) user/user.ld
-	$(LD) $(LDFLAGS) -T user/user.ld -o $@ $(USER_COMMON) user/dirty.o user/bounce.o
+user/_bounce: user/bounce.o $(USER_COMMON) user/user.ld
+	$(LD) $(LDFLAGS) -T user/user.ld -o $@ $(USER_COMMON) user/bounce.o
 
 # --- Test programs (source in tests/, binaries in user/) ---
 

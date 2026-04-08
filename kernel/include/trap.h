@@ -116,5 +116,6 @@ struct trapframe {
 #define SYS_fbvsync  40
 #define SYS_opl3     41
 #define SYS_usleep   42
+#define SYS_fbpresent 43
 
 void trap(struct trapframe *tf);

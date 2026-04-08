@@ -8,16 +8,15 @@
  * dominant cost of presentation.
  *
  * To minimise that, we draw into a RAM back buffer each frame and
- * only copy the *dirty* tiles back→LFB via the reusable tile
- * tracker in dirty.h. The ball footprint is ~32x32, so per-frame
- * LFB traffic drops from 64000 bytes to ~2000.
+ * present only the bounding box of (previous ball ∪ current ball)
+ * to the LFB. The ball footprint is ~42x42 plus margin, so per-
+ * frame LFB traffic drops from 64000 bytes to ~3500.
  *
- * Two virtual buffers (nbuffers=2 in the dirty grid) is the trick
- * that lets us erase last frame's ball ghost without explicitly
- * tracking the previous position: every mark goes into both
- * buffers' bitmaps, and we alternate which one we flush, so each
- * present pushes the union of *this* frame's and *last* frame's
- * marks to the LFB. See dirty.h for the model.
+ * Tear-free: the present is done via fbpresent(), an atomic syscall
+ * that waits for vblank then blits the rect with interrupts off so
+ * the timer can't preempt us mid-blit (which is what was causing
+ * residual tearing — the raster would catch our writes if we got
+ * scheduled away between fbvsync and the blit).
  *
  * Ctrl-C: the kernel default SIGINT handler exits the process,
  * which calls proc_release_fb in the kernel — that drops the
@@ -26,12 +25,12 @@
  */
 
 #include "ulib.h"
-#include "dirty.h"
 
 #define W       320
 #define H       200
 #define FB_SZ   (W * H)
-#define TILE    16
+#define BALL_R  32
+#define BALL_D  (2 * BALL_R + 1)
 
 /* 3-3-2 RGB packing — same encoding as the kernel DAC palette. */
 static unsigned char rgb(int r, int g, int b)
@@ -43,8 +42,6 @@ static unsigned char rgb(int r, int g, int b)
 
 static unsigned char *back;       /* RAM back buffer */
 static unsigned char *bgimg;      /* pre-rendered grid background */
-static unsigned char *fb;         /* mapped VGA window */
-static dirty_grid    dirty;
 
 #define GRID_PITCH 32
 
@@ -71,54 +68,103 @@ static void clear_to_bg(void)
     memcpy(back, bgimg, FB_SZ);
 }
 
-/* Filled circle, midpoint Bresenham. Per-pixel writes go to the
- * back buffer (cached RAM, fast) — only the per-frame memcpy
- * touches the (uncached) LFB. */
-static void fillcircle(int cx, int cy, int r, unsigned char colour)
+/* ---- Spinning checkerboard ball ----------------------------------- *
+ *
+ * For each pixel inside the unit disc we compute, once at startup,
+ * the latitude and base longitude of the corresponding point on the
+ * front hemisphere of the unit sphere:
+ *
+ *   nx = dx / R           (in [-1, 1])
+ *   ny = dy / R
+ *   nz = sqrt(1 - nx² - ny²)
+ *   lat = ny mapped into [0, NLAT)         (no asin — bands are
+ *                                            equal-dy, which on a
+ *                                            chunky 320x200 ball
+ *                                            looks fine)
+ *   lon = atan2(nx, nz) mapped into [0, 256)
+ *
+ * To draw a frame, we walk the table and for each interior pixel
+ * compute  band = ((lon + spin) >> 5) & 7  (8 wedges) and pick
+ * red or white from a (lat + band) parity check. The whole rotation
+ * comes for free — only one integer add per pixel per frame.
+ */
+
+#define BALL_NLAT   4
+#define BALL_NLON   8
+
+static unsigned char ball_inside[BALL_D][BALL_D];
+static unsigned char ball_lat   [BALL_D][BALL_D];
+static unsigned char ball_lon   [BALL_D][BALL_D];
+
+static int isqrt_i(int n)
 {
-    int x = 0, y = r;
-    int d = 1 - r;
-    while (x <= y) {
-        for (int i = -y; i <= y; i++) {
-            int px = cx + i;
-            if (px < 0 || px >= W) continue;
-            int py1 = cy - x, py2 = cy + x;
-            if (py1 >= 0 && py1 < H) back[py1 * W + px] = colour;
-            if (py2 >= 0 && py2 < H) back[py2 * W + px] = colour;
+    if (n <= 0) return 0;
+    int r = 0;
+    while ((r + 1) * (r + 1) <= n)
+        r++;
+    return r;
+}
+
+/* atan2 returning angle in [0, 256). Cheap symmetric octant trick:
+   in the principal octant (|y| <= |x|, x >= 0) approximate atan
+   linearly as 32 * y / x; reflect into the other 7 octants by
+   sign and swap. Accurate to ~5 % which is invisible at this size. */
+static int atan2_256(int y, int x)
+{
+    if (x == 0 && y == 0) return 0;
+    int ax = x < 0 ? -x : x;
+    int ay = y < 0 ? -y : y;
+    int a;
+    if (ax >= ay)
+        a = (32 * ay) / ax;
+    else
+        a = 64 - (32 * ax) / ay;
+    if (x < 0) a = 128 - a;
+    if (y < 0) a = 256 - a;
+    return a & 0xFF;
+}
+
+static void init_ball_tables(void)
+{
+    const int r2 = BALL_R * BALL_R;
+    for (int dy = -BALL_R; dy <= BALL_R; dy++) {
+        for (int dx = -BALL_R; dx <= BALL_R; dx++) {
+            int d2 = dx * dx + dy * dy;
+            int iy = dy + BALL_R, ix = dx + BALL_R;
+            if (d2 > r2) {
+                ball_inside[iy][ix] = 0;
+                continue;
+            }
+            ball_inside[iy][ix] = 1;
+            int nz = isqrt_i(r2 - d2);
+            int lat = (dy + BALL_R) * BALL_NLAT / BALL_D;
+            if (lat >= BALL_NLAT) lat = BALL_NLAT - 1;
+            ball_lat[iy][ix] = (unsigned char)lat;
+            ball_lon[iy][ix] = (unsigned char)atan2_256(dx, nz);
         }
-        for (int i = -x; i <= x; i++) {
-            int px = cx + i;
-            if (px < 0 || px >= W) continue;
-            int py1 = cy - y, py2 = cy + y;
-            if (py1 >= 0 && py1 < H) back[py1 * W + px] = colour;
-            if (py2 >= 0 && py2 < H) back[py2 * W + px] = colour;
-        }
-        if (d < 0) d += 2 * x + 3;
-        else       { d += 2 * (x - y) + 5; y--; }
-        x++;
     }
 }
 
-/* Tile blit callback: copy one tile-aligned rectangle from the
- * RAM back buffer to the LFB, row by row via the fast memcpy.
- * Coords come in tile-aligned but we still clip to the screen
- * because tile_size doesn't divide H exactly (200/16 = 12.5). */
-static void blit_tile(void *arg, int x, int y, int w, int h)
+static void draw_ball(int cx, int cy, int spin,
+                      unsigned char col_a, unsigned char col_b)
 {
-    (void)arg;
-    if (x + w > W) w = W - x;
-    if (y + h > H) h = H - y;
-    if (w <= 0 || h <= 0) return;
-    for (int row = y; row < y + h; row++)
-        memcpy(fb + row * W + x, back + row * W + x, w);
+    for (int dy = -BALL_R; dy <= BALL_R; dy++) {
+        int py = cy + dy;
+        if (py < 0 || py >= H) continue;
+        int iy = dy + BALL_R;
+        for (int dx = -BALL_R; dx <= BALL_R; dx++) {
+            int ix = dx + BALL_R;
+            if (!ball_inside[iy][ix]) continue;
+            int px = cx + dx;
+            if (px < 0 || px >= W) continue;
+            int lon = ((int)ball_lon[iy][ix] + spin) & 0xFF;
+            int lon_band = (lon * BALL_NLON) >> 8;
+            int parity = (ball_lat[iy][ix] + lon_band) & 1;
+            back[py * W + px] = parity ? col_a : col_b;
+        }
+    }
 }
 
-static void present(int parity)
-{
-    /* No vsync: the per-frame blit is ~2 KB of dirty tiles, far
-       too small a window to tear visibly on a 32-pixel sprite. */
-    dirty_repaint(&dirty, parity, blit_tile, NULL);
-}
 
 /* ---- Bounce sound effects ---------------------------------------- *
  *
@@ -159,8 +205,10 @@ int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
 
-    fb = (unsigned char *)fbmap();
-    if (fb == (unsigned char *)-1) {
+    /* fbmap enters Mode 13h and maps the LFB into our address
+       space. We never touch the LFB pointer directly anymore;
+       fbpresent() is the only path to the screen. */
+    if (fbmap() == (void *)-1) {
         printf("bounce: fbmap failed\n");
         exit(1);
     }
@@ -170,12 +218,6 @@ int main(int argc, char **argv)
         printf("bounce: malloc failed\n");
         exit(1);
     }
-
-    /* Two virtual buffers — see file header for the alternation
-       trick. Mark everything dirty up front so the first two
-       presents push a full frame to the LFB. */
-    dirty_init(&dirty, W, H, TILE, 2);
-    dirty_mark_all(&dirty);
 
     /* Build sound effects and open the audio device. Floor thump
        is low and loud; wall tap is higher and quieter. Running
@@ -188,20 +230,34 @@ int main(int argc, char **argv)
 
     unsigned char field  = rgb(0,   16,  64);   /* dark blue field */
     unsigned char grid   = rgb(48,  80,  128);  /* lighter blue    */
-    unsigned char fg     = rgb(255, 192, 0);    /* yellow ball     */
-    unsigned char rim    = rgb(192, 32,  0);    /* red rim         */
+    unsigned char red    = rgb(255, 0,   0);    /* checker A       */
+    unsigned char white  = rgb(255, 255, 255);  /* checker B       */
     unsigned char border = rgb(192, 192, 192);  /* light grey edge */
 
     make_bg(field, grid, border);
+    init_ball_tables();
 
     /* Ball physics in 8.8 fixed point. */
-    int br      = 21;
     int bx_s    = 160 << 8;
     int by_s    =  60 << 8;
     int dx_s    = (3 << 8);          /* horizontal velocity */
     int dy_s    = 0;
     const int gravity = 40;          /* ~0.16 px/frame^2    */
-    int parity  = 0;
+    int spin    = 0;                 /* current rotation, 0..255 */
+    int spin_dt = 4;                 /* per-frame angle delta    */
+
+    /* Previous ball position so we can compute the union bbox of
+       (prev ∪ cur) each frame for the dirty present. -1 means
+       "no previous frame" — we present the whole screen on the
+       first iteration to flush the static background. */
+    int prev_bx = -1, prev_by = -1;
+
+    /* 60 fps frame pacer. We anchor `target` to a fresh uptime
+       reading and advance it by exactly 16667 us each iteration;
+       overshoots are absorbed by skipping the sleep so the average
+       rate stays at 60 Hz over time. */
+    const unsigned int frame_us = 16667;
+    unsigned int target = uptime_us();
 
     for (;;) {
         clear_to_bg();
@@ -209,19 +265,36 @@ int main(int argc, char **argv)
         int bx = bx_s >> 8;
         int by = by_s >> 8;
 
-        fillcircle(bx, by, br,     fg);
-        fillcircle(bx, by, br - 3, rim);
-        fillcircle(bx, by, br - 6, fg);
+        draw_ball(bx, by, spin, red, white);
+        spin = (spin + spin_dt) & 0xFF;
 
-        /* Mark this frame's ball footprint dirty in BOTH virtual
-           buffers, with a 1px margin for safety. The previous
-           frame's mark is still pending in the buffer we're about
-           to flush, so the present erases the ball ghost too. */
-        dirty_mark(&dirty, bx - br - 1, by - br - 1,
-                            2 * br + 2, 2 * br + 2);
+        /* Pace to 60 fps. */
+        target += frame_us;
+        int wait = (int)(target - uptime_us());
+        if (wait > 0)
+            usleep((unsigned int)wait);
+        else
+            target = uptime_us();   /* re-anchor after a long frame */
 
-        present(parity);
-        parity ^= 1;
+        /* Compute the dirty bbox: union of previous and current
+           ball footprints (with a 2px margin). On the first frame
+           prev_bx is -1, so we present the whole screen once to
+           flush the static background. */
+        int x0, y0, x1, y1;
+        if (prev_bx < 0) {
+            x0 = 0; y0 = 0; x1 = W; y1 = H;
+        } else {
+            int cx0 = bx      - BALL_R - 2, cy0 = by      - BALL_R - 2;
+            int cx1 = bx      + BALL_R + 2, cy1 = by      + BALL_R + 2;
+            int px0 = prev_bx - BALL_R - 2, py0 = prev_by - BALL_R - 2;
+            int px1 = prev_bx + BALL_R + 2, py1 = prev_by + BALL_R + 2;
+            x0 = cx0 < px0 ? cx0 : px0;
+            y0 = cy0 < py0 ? cy0 : py0;
+            x1 = cx1 > px1 ? cx1 : px1;
+            y1 = cy1 > py1 ? cy1 : py1;
+        }
+        fbpresent(back, x0, y0, x1 - x0, y1 - y0);
+        prev_bx = bx; prev_by = by;
 
         /* Update physics. */
         dy_s += gravity;
@@ -229,16 +302,16 @@ int main(int argc, char **argv)
         by_s += dy_s;
 
         /* Walls (no energy loss). */
-        if ((bx_s >> 8) - br <= 2) {
-            bx_s = (br + 2) << 8;
+        if ((bx_s >> 8) - BALL_R <= 2) {
+            bx_s = (BALL_R + 2) << 8;
             dx_s = -dx_s;
             playsfx(sfx_wall, SFX_FRAMES_WALL);
-        } else if ((bx_s >> 8) + br >= W - 2) {
-            bx_s = (W - 2 - br) << 8;
+        } else if ((bx_s >> 8) + BALL_R >= W - 2) {
+            bx_s = (W - 2 - BALL_R) << 8;
             dx_s = -dx_s;
             playsfx(sfx_wall, SFX_FRAMES_WALL);
         }
-        int floor_s = (H - 2 - br) << 8;
+        int floor_s = (H - 2 - BALL_R) << 8;
         if (by_s >= floor_s) {
             by_s = 2 * floor_s - by_s;
             dy_s = -dy_s;
