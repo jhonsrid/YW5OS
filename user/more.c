@@ -1,27 +1,67 @@
 /*
  * more.c - Simple pager
  *
- * Displays file contents one screen at a time on the 80x25 VGA
- * text console. Press Enter for next line, Space for next page,
- * q to quit. Without arguments, reads stdin.
+ * Displays file contents one screen at a time. Press Enter for the
+ * next line, Space for the next page, q to quit. Without arguments,
+ * reads stdin.
+ *
+ * Terminal detection:
+ *   stdout is the kernel console  -> raw keystrokes via readraw()
+ *   stdout is a socket (telnetd)  -> line-buffered read(0) (the
+ *                                    remote tty does the cooking,
+ *                                    so the user has to hit Enter)
+ *   stdout is a file or pipe      -> no pagination, just dump
+ *
+ * Screen size comes from $LINES / $COLUMNS if set, else 80x24 (the
+ * VGA text console minus one row for the prompt).
  */
 
 #include "ulib.h"
 
-#define COLS            80
-#define LINES_PER_PAGE  24    /* 25-row screen, one row for the prompt */
+/* Pagination mode, picked once at startup from stdout's fd type. */
+#define MODE_DUMP    0   /* output is not a terminal — no paging   */
+#define MODE_CONSOLE 1   /* read keystrokes via readraw()          */
+#define MODE_SOCKET  2   /* read via read(0) (line-buffered peer)  */
+static int mode;
+
+static int screen_cols  = 80;
+static int screen_lines = 24;   /* visible rows minus prompt row */
+
+/* Block until the user hits a key (or Enter, on a remote terminal).
+ * Returns the byte read, or -1 on EOF / unsupported mode. */
+static int read_keypress(void)
+{
+    if (mode == MODE_CONSOLE)
+        return readraw();
+    if (mode == MODE_SOCKET) {
+        char c;
+        if (read(0, &c, 1) != 1)
+            return -1;
+        int first = (unsigned char)c;
+        /* Drain the rest of the line so a CRLF (telnet/nc) doesn't
+           double-trigger the next page. */
+        if (first != '\n') {
+            char d;
+            while (read(0, &d, 1) == 1 && d != '\n')
+                ;
+        }
+        return first;
+    }
+    return -1;
+}
 
 static int
 show(int fd, const char *name)
 {
     char buf[512];
     int  lines = 0;
-    int  col   = 0;       /* visible column tracker (0..COLS-1)         */
+    int  col   = 0;       /* visible column tracker (0..screen_cols-1) */
     int  n;
 
     /* Clear the screen so the file always starts at the top
        regardless of where the cursor was when more was launched. */
-    write(1, "\f", 1);
+    if (mode == MODE_CONSOLE)
+        write(1, "\f", 1);
 
     if (name) {
         printf("=== %s ===\n", name);
@@ -31,8 +71,8 @@ show(int fd, const char *name)
     while ((n = read(fd, buf, sizeof(buf))) > 0) {
         /* Walk the buffer scoring page rows; flush in one write per
            run so we make ~1 syscall per chunk instead of one per byte.
-           We mirror the kernel text console's wrap-at-column-80 rule
-           so wrapped long lines correctly consume page rows. */
+           We mirror the kernel text console's wrap-at-column rule so
+           wrapped long lines correctly consume page rows. */
         int run = 0;
         for (int i = 0; i < n; i++) {
             char ch = buf[i];
@@ -48,23 +88,23 @@ show(int fd, const char *name)
                 if (col > 0) col--;
             } else if ((unsigned char)ch >= 0x20 && (unsigned char)ch < 0x7F) {
                 col++;
-                if (col >= COLS) { col = 0; newline = 1; }
+                if (col >= screen_cols) { col = 0; newline = 1; }
             }
 
-            if (newline) {
+            if (newline && mode != MODE_DUMP) {
                 lines++;
-                if (lines >= LINES_PER_PAGE) {
+                if (lines >= screen_lines) {
                     write(1, &buf[i + 1 - run], run);
                     run = 0;
                     write(1, "--more--", 8);
-                    int c = readraw();
+                    int c = read_keypress();
                     write(1, "\r        \r", 10);
-                    if (c == 'q' || c == 'Q')
+                    if (c < 0 || c == 4 || c == 'q' || c == 'Q')
                         return 1;
                     if (c == ' ')
                         lines = 0;
                     else
-                        lines = LINES_PER_PAGE - 1;
+                        lines = screen_lines - 1;
                     col = 0;
                 }
             }
@@ -77,6 +117,26 @@ show(int fd, const char *name)
 
 int main(int argc, char **argv)
 {
+    /* Pick the pagination mode from stdout's fd type. fstat returns
+       T_DEVICE for the kernel console and -1 for sockets/pipes. */
+    struct stat st;
+    if (fstat(1, &st) == 0) {
+        mode = (st.type == T_DEVICE) ? MODE_CONSOLE : MODE_DUMP;
+    } else {
+        mode = MODE_SOCKET;
+    }
+
+    /* Screen size from environment, with sane fallbacks. */
+    char *e;
+    if ((e = getenv("LINES"))   != NULL) {
+        int v = atoi(e);
+        if (v >= 4) screen_lines = v - 1;   /* leave a row for the prompt */
+    }
+    if ((e = getenv("COLUMNS")) != NULL) {
+        int v = atoi(e);
+        if (v >= 20) screen_cols = v;
+    }
+
     if (argc <= 1) {
         show(0, NULL);
     } else {

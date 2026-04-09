@@ -119,6 +119,354 @@ static void hist_add(const char *cmd)
 }
 
 /*
+ * readline_cooked - Line-buffered read from fd 0 for non-tty input
+ *                   (scripts piped to stdin, or a socket from telnetd).
+ *                   Strips \r so telnet/nc CRLF arrives as plain lines.
+ *                   No history, no echo (the peer's terminal handles it).
+ */
+static char *
+readline_cooked(char *buf, int max)
+{
+    int pos = 0;
+    for (;;) {
+        char c;
+        int n = read(0, &c, 1);
+        if (n <= 0) {
+            if (pos == 0) return NULL;
+            buf[pos] = 0;
+            return buf;
+        }
+        if (c == '\r')
+            continue;
+        if (c == '\n') {
+            buf[pos] = 0;
+            return buf;
+        }
+        if (c == 4) {           /* Ctrl-D / EOT */
+            if (pos == 0)
+                return NULL;    /* empty line → EOF, shell exits */
+            buf[pos] = 0;       /* non-empty → submit current line */
+            return buf;
+        }
+        if (c == '\b' || c == 0x7F) {
+            if (pos > 0) pos--;
+            continue;
+        }
+        if (pos < max - 1)
+            buf[pos++] = c;
+    }
+}
+
+static int is_whitespace(char c);   /* defined further down */
+
+/* ---- Tab completion -------------------------------------------- *
+ *
+ * try_complete is invoked when the user hits TAB in readline. It
+ * looks at the current line buffer up to `pos`, finds the
+ * whitespace-delimited word the cursor is sitting at the end of,
+ * splits it into a directory part (everything up to the last `/`,
+ * or "." if there is no slash) and a leaf prefix, opens the
+ * directory, and walks its entries.
+ *
+ *   - Zero matches: nothing happens (silent — no beep on this tty).
+ *   - Exactly one match: the missing tail is appended to `buf` /
+ *     echoed to the terminal. Directories get a trailing `/` and
+ *     no extra space; files get a trailing space.
+ *   - More than one match: print all candidates on a fresh line
+ *     and redraw the prompt + the unchanged input. The longest
+ *     common prefix among the matches is also appended to `buf`
+ *     so a second TAB after disambiguation can finish the job.
+ *
+ * The completion target is the *last* whitespace-delimited word,
+ * which means TAB completes both command names (when they're at
+ * the start of the line — relative names get matched against the
+ * cwd) and arguments. There is no special-casing of /bin/ for
+ * commands; if you want to complete `e` to `echo` you'd do it
+ * after `cd /bin`. The shell's existing /bin search at exec time
+ * still works regardless.
+ */
+
+static int min_int(int a, int b) { return a < b ? a : b; }
+
+/* Walks `buf[0..pos)` from the beginning, tracking single-/double-
+ * quote state and `\<char>` escapes, and returns the offset just
+ * past the most recent UNQUOTED whitespace. That's the start of
+ * the trailing word the user is currently typing — and unlike a
+ * naive "scan back to space" it correctly skips over spaces that
+ * the user has escaped or quoted (so `cat my\ doc` is a single
+ * word starting at the `m`, and `cat 'foo bar` is one word
+ * starting at the opening quote). */
+static int word_start(const char *buf, int pos)
+{
+    int ws = 0;
+    int in_single = 0, in_double = 0;
+    for (int i = 0; i < pos; i++) {
+        char c = buf[i];
+        if (in_single) {
+            if (c == '\'') in_single = 0;
+        } else if (in_double) {
+            if (c == '\\' && i + 1 < pos) i++;
+            else if (c == '"') in_double = 0;
+        } else {
+            if (c == '\\' && i + 1 < pos) {
+                i++;                            /* swallow escaped byte */
+            } else if (c == '\'') {
+                in_single = 1;
+            } else if (c == '"') {
+                in_double = 1;
+            } else if (is_whitespace(c)) {
+                ws = i + 1;
+            }
+        }
+    }
+    return ws;
+}
+
+/* Decode the word `buf[wstart..pos)` into a literal prefix string
+ * and report which quoting style (if any) is currently in effect.
+ *   quote_kind == 0: unquoted, backslash escapes are honoured
+ *   quote_kind == 1: single-quoted, the leading `'` is stripped
+ *                    and bytes are taken verbatim until end-of-input
+ *                    or the closing `'`
+ *   quote_kind == 2: double-quoted, leading `"` stripped, escapes honoured
+ * `prefix` must be at least pos-wstart+1 bytes. */
+static void decode_word(const char *buf, int wstart, int pos,
+                        char *prefix, int *quote_kind)
+{
+    int oi = 0;
+    int i = wstart;
+    *quote_kind = 0;
+    if (i < pos && buf[i] == '\'') {
+        *quote_kind = 1;
+        i++;
+        while (i < pos && buf[i] != '\'')
+            prefix[oi++] = buf[i++];
+    } else if (i < pos && buf[i] == '"') {
+        *quote_kind = 2;
+        i++;
+        while (i < pos && buf[i] != '"') {
+            if (buf[i] == '\\' && i + 1 < pos) i++;
+            prefix[oi++] = buf[i++];
+        }
+    } else {
+        while (i < pos) {
+            if (buf[i] == '\\' && i + 1 < pos) i++;
+            prefix[oi++] = buf[i++];
+        }
+    }
+    prefix[oi] = 0;
+}
+
+static int needs_escape(char c)
+{
+    return c == ' ' || c == '\t' || c == '&' || c == '|' ||
+           c == '>' || c == '<' || c == '\'' || c == '"' || c == '\\';
+}
+
+/* Append one decoded character of the matched filename to `buf`,
+ * encoded for the active quoting style, echoing it to the
+ * terminal. Returns the new pos, or -1 if there's no room. */
+static int emit_completion_char(char *buf, int pos, int max,
+                                int quote_kind, char ch)
+{
+    if (quote_kind == 0 && needs_escape(ch)) {
+        if (pos + 2 >= max) return -1;
+        buf[pos++] = '\\';
+        write(1, "\\", 1);
+        buf[pos++] = ch;
+        write(1, &ch, 1);
+        return pos;
+    }
+    if (quote_kind == 2 && (ch == '"' || ch == '\\' || ch == '$')) {
+        if (pos + 2 >= max) return -1;
+        buf[pos++] = '\\';
+        write(1, "\\", 1);
+        buf[pos++] = ch;
+        write(1, &ch, 1);
+        return pos;
+    }
+    /* In single-quoted mode, anything except `'` is literal; we
+       can't represent a literal `'` inside single quotes at all,
+       so just give up and emit verbatim — the user will see the
+       broken result and can correct it. */
+    if (pos + 1 >= max) return -1;
+    buf[pos++] = ch;
+    write(1, &ch, 1);
+    return pos;
+}
+
+static char *try_complete(char *buf, int *pp, int max)
+{
+    int pos = *pp;
+    int wstart = word_start(buf, pos);
+    int wlen = pos - wstart;
+    if (wlen >= 200) return buf;            /* word too long */
+
+    /* Decode the typed word into a literal prefix string and figure
+       out which (if any) quoting style is currently in effect. */
+    char decoded[256];
+    int  quote_kind;
+    decode_word(buf, wstart, pos, decoded, &quote_kind);
+
+    /* Split the decoded prefix on the last `/` into a directory
+       path to opendir and a leaf prefix to match against. */
+    char dirpath[256];
+    char prefix[DIRSIZ + 1];
+    int dlen = strlen(decoded);
+    int slash = -1;
+    for (int i = dlen - 1; i >= 0; i--) {
+        if (decoded[i] == '/') { slash = i; break; }
+    }
+    if (slash < 0) {
+        strcpy(dirpath, ".");
+        if (dlen > DIRSIZ) return buf;
+        memmove(prefix, decoded, dlen);
+        prefix[dlen] = 0;
+    } else if (slash == 0) {
+        strcpy(dirpath, "/");
+        int n = dlen - 1;
+        if (n > DIRSIZ) return buf;
+        memmove(prefix, decoded + 1, n);
+        prefix[n] = 0;
+    } else {
+        if (slash >= (int)sizeof(dirpath)) return buf;
+        memmove(dirpath, decoded, slash);
+        dirpath[slash] = 0;
+        int n = dlen - slash - 1;
+        if (n > DIRSIZ) return buf;
+        memmove(prefix, decoded + slash + 1, n);
+        prefix[n] = 0;
+    }
+
+    DIR *d = opendir(dirpath);
+    if (!d) return buf;
+
+    /* First pass: count matches and remember the first one. */
+    int prelen = strlen(prefix);
+    char first[DIRSIZ + 1] = {0};
+    int  first_isdir = 0;
+    int  matches = 0;
+
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->inum == 0)
+            continue;
+        char name[DIRSIZ + 1];
+        int i;
+        for (i = 0; i < DIRSIZ && de->name[i]; i++)
+            name[i] = de->name[i];
+        name[i] = 0;
+        if (strncmp(name, prefix, prelen) != 0)
+            continue;
+        matches++;
+        if (matches == 1) {
+            strcpy(first, name);
+            char childpath[400];
+            if (dirpath[0] == '/' && dirpath[1] == 0)
+                snprintf(childpath, sizeof(childpath), "/%s", name);
+            else
+                snprintf(childpath, sizeof(childpath), "%s/%s",
+                         dirpath, name);
+            struct stat st;
+            if (stat(childpath, &st) == 0 && st.type == T_DIR)
+                first_isdir = 1;
+        }
+    }
+    closedir(d);
+
+    if (matches == 0)
+        return buf;
+
+    if (matches == 1) {
+        /* Emit the missing suffix one char at a time so each char
+           goes through the per-quote-style escape encoder. */
+        int firstlen = strlen(first);
+        for (int i = prelen; i < firstlen; i++) {
+            int np = emit_completion_char(buf, pos, max, quote_kind,
+                                          first[i]);
+            if (np < 0) { *pp = pos; return buf; }
+            pos = np;
+        }
+        /* Close any active quote, then a trailing `/` for dirs or
+           ` ` for files. Directories DON'T get the closing quote so
+           the user can keep tabbing into the path. */
+        if (!first_isdir) {
+            if (quote_kind == 1 && pos < max - 1) {
+                buf[pos++] = '\'';
+                write(1, "'", 1);
+            } else if (quote_kind == 2 && pos < max - 1) {
+                buf[pos++] = '"';
+                write(1, "\"", 1);
+            }
+        }
+        char tail = first_isdir ? '/' : ' ';
+        if (pos < max - 1) {
+            buf[pos++] = tail;
+            write(1, &tail, 1);
+        }
+        *pp = pos;
+        return buf;
+    }
+
+    /* Multiple matches. Compute the longest common prefix across
+       all of them, then list them all on a new line and redraw. */
+    char lcp[DIRSIZ + 1];
+    int lcp_valid = 0;
+    int lcp_len = 0;
+
+    d = opendir(dirpath);
+    if (!d) return buf;
+
+    write(1, "\n", 1);
+    while ((de = readdir(d)) != NULL) {
+        if (de->inum == 0) continue;
+        char name[DIRSIZ + 1];
+        int i;
+        for (i = 0; i < DIRSIZ && de->name[i]; i++)
+            name[i] = de->name[i];
+        name[i] = 0;
+        if (strncmp(name, prefix, prelen) != 0)
+            continue;
+
+        write(1, name, strlen(name));
+        write(1, "  ", 2);
+
+        if (!lcp_valid) {
+            strcpy(lcp, name);
+            lcp_len = strlen(lcp);
+            lcp_valid = 1;
+        } else {
+            int nl = strlen(name);
+            int m = min_int(lcp_len, nl);
+            int j = 0;
+            while (j < m && lcp[j] == name[j]) j++;
+            lcp_len = j;
+            lcp[lcp_len] = 0;
+        }
+    }
+    closedir(d);
+    write(1, "\n", 1);
+
+    /* Redraw the prompt and the existing input. */
+    write(1, "$ ", 2);
+    write(1, buf, pos);
+
+    /* Append any newly-disambiguated common prefix beyond what the
+       user typed, encoded per quote style. */
+    if (lcp_valid && lcp_len > prelen) {
+        for (int i = prelen; i < lcp_len; i++) {
+            int np = emit_completion_char(buf, pos, max, quote_kind,
+                                          lcp[i]);
+            if (np < 0) break;
+            pos = np;
+        }
+    }
+
+    *pp = pos;
+    return buf;
+}
+
+/*
  * readline - Read a line with history support using readraw().
  *            Handles: printable chars, backspace, Enter, Up/Down arrows.
  *            Returns NULL on EOF (Ctrl-D on empty line).
@@ -162,6 +510,12 @@ readline(char *buf, int max)
                 write(1, "\b \b", 3);
             }
             buf[0] = 0;
+            continue;
+        }
+
+        if (c == '\t') {  /* TAB: filename completion */
+            buf[pos] = 0;
+            try_complete(buf, &pos, max);
             continue;
         }
 
@@ -234,6 +588,102 @@ is_whitespace(char c)
     return 0;
 }
 
+/* ---- Quoting / escaping ----------------------------------------- *
+ *
+ * The tokeniser below splits on real whitespace and on the unquoted
+ * shell metacharacters &, |, >, <. To support arguments that contain
+ * any of those bytes literally we run a preprocessing pass over the
+ * line that:
+ *   - strips matching ' or " pairs
+ *   - honours \<char> as a literal one-character escape
+ *   - rewrites every byte that lived inside quotes (or after a
+ *     backslash) into a sentinel value in the 0x01..0x06 range
+ *
+ * After parse_cmd has finished tokenising on the now-quote-free
+ * line we walk each token and put the literal characters back via
+ * sh_unsentinel. None of the existing tokenising code needs to
+ * know that quoting exists.
+ */
+#define SH_S_SPACE  0x01
+#define SH_S_TAB    0x02
+#define SH_S_AMP    0x03
+#define SH_S_PIPE   0x04
+#define SH_S_GT     0x05
+#define SH_S_LT     0x06
+
+static char sentinel_for(char c)
+{
+    switch (c) {
+    case ' ':  return SH_S_SPACE;
+    case '\t': return SH_S_TAB;
+    case '&':  return SH_S_AMP;
+    case '|':  return SH_S_PIPE;
+    case '>':  return SH_S_GT;
+    case '<':  return SH_S_LT;
+    default:   return c;
+    }
+}
+
+static char from_sentinel(char c)
+{
+    switch (c) {
+    case SH_S_SPACE: return ' ';
+    case SH_S_TAB:   return '\t';
+    case SH_S_AMP:   return '&';
+    case SH_S_PIPE:  return '|';
+    case SH_S_GT:    return '>';
+    case SH_S_LT:    return '<';
+    default:         return c;
+    }
+}
+
+/* Walk the line in place, removing quote characters and backslash
+ * escapes, replacing every protected metacharacter with its
+ * sentinel byte. Output is always shorter than or equal to input
+ * so the in-place rewrite is safe. */
+static void quote_strip(char *line)
+{
+    char *r = line;
+    char *w = line;
+    while (*r) {
+        if (*r == '\\' && r[1]) {
+            r++;
+            *w++ = sentinel_for(*r++);
+        } else if (*r == '\'') {
+            r++;
+            while (*r && *r != '\'') {
+                *w++ = sentinel_for(*r);
+                r++;
+            }
+            if (*r == '\'') r++;
+        } else if (*r == '"') {
+            r++;
+            while (*r && *r != '"') {
+                if (*r == '\\' && r[1]) {
+                    r++;
+                    *w++ = sentinel_for(*r++);
+                } else {
+                    *w++ = sentinel_for(*r);
+                    r++;
+                }
+            }
+            if (*r == '"') r++;
+        } else {
+            *w++ = *r++;
+        }
+    }
+    *w = 0;
+}
+
+/* Convert any sentinel bytes in `s` back to the literal characters
+ * they stand in for. Stops at the first NUL. */
+static void sh_unsentinel(char *s)
+{
+    if (!s) return;
+    for (; *s; s++)
+        *s = from_sentinel(*s);
+}
+
 /* Skip whitespace, return pointer to next token start (or end of string) */
 static char *
 skip_ws(char *s)
@@ -271,11 +721,13 @@ parse_cmd(char *line, char **argv, int *argc, char **infile, char **outfile)
             *outfile = s;
             s = skip_token(s);
             if (*s) *s++ = 0;
+            sh_unsentinel(*outfile);
         } else if (*s == '<') {
             s = skip_ws(s + 1);
             *infile = s;
             s = skip_token(s);
             if (*s) *s++ = 0;
+            sh_unsentinel(*infile);
         } else {
             if (*argc < MAXARGS) {
                 argv[*argc] = s;
@@ -283,6 +735,8 @@ parse_cmd(char *line, char **argv, int *argc, char **infile, char **outfile)
             }
             s = skip_token(s);
             if (*s) *s++ = 0;
+            if (*argc > 0)
+                sh_unsentinel(argv[*argc - 1]);
         }
         s = skip_ws(s);
     }
@@ -416,6 +870,7 @@ runcmd(char *line, int bg)
             char saved[MAXLINE];
             strncpy(saved, line, MAXLINE - 1);
             saved[MAXLINE - 1] = 0;
+            sh_unsentinel(saved);   /* clean up display */
             int wpid = fork();
             if (wpid == 0) {
                 runcmd(line, 0);
@@ -475,6 +930,10 @@ runcmd(char *line, int bg)
         return;
 
     /* Builtins */
+    if (strcmp(argv[0], "exit") == 0 || strcmp(argv[0], "logout") == 0) {
+        int code = (argc >= 2) ? atoi(argv[1]) : last_status;
+        exit(code);
+    }
     if (strcmp(argv[0], "cd") == 0) {
         if (argc < 2)
             printf("usage: cd dir\n");
@@ -679,10 +1138,15 @@ runcmd(char *line, int bg)
     }
 }
 
-/* Top-level entry: strip trailing `&`, then dispatch. */
+/* Top-level entry: strip surrounding quotes/escapes (so the
+ * tokeniser doesn't trip on quoted spaces, ampersands, pipes,
+ * redirections), strip the trailing background `&`, then dispatch.
+ * The quote-strip pass replaces protected metacharacters with
+ * sentinel bytes which parse_cmd undoes per token. */
 static void
 dispatch_line(char *line)
 {
+    quote_strip(line);
     int bg = strip_background(line);
     if (line[0] == 0)
         return;
@@ -698,13 +1162,20 @@ int main(int argc, char **argv)
     if (!getenv("PATH"))  setenv("PATH", "/bin");
     if (!getenv("HOME"))  setenv("HOME", "/");
 
+    /* If fd 0 is the console device we get raw mode + history; for
+       a socket (telnetd) or pipe, fstat fails or returns non-T_DEVICE
+       and we fall back to a plain line-buffered read loop. */
+    struct stat st0;
+    int interactive = (fstat(0, &st0) == 0 && st0.type == T_DEVICE);
+
     for (;;) {
         /* Reap any background jobs that finished while we were
            idle, and announce them, before drawing the next prompt. */
         jobs_reap();
 
         printf("$ ");
-        if (readline(buf, MAXLINE) == NULL)
+        if ((interactive ? readline(buf, MAXLINE)
+                         : readline_cooked(buf, MAXLINE)) == NULL)
             break;
         if (buf[0] == 0)
             continue;

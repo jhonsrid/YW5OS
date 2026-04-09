@@ -201,6 +201,13 @@ char *strtok(char *str, const char *delim)
  * exactly where the signal interrupted.
  */
 
+extern int _rlog(const char *system, const char *message);
+
+void rlog(const char *system, const char *message)
+{
+    _rlog(system, message);
+}
+
 extern sighandler_t _kernel_signal(int sig, sighandler_t handler);
 
 static sighandler_t user_handlers[NSIG];

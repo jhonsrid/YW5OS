@@ -12,6 +12,7 @@
 #include "x86.h"
 #include "string.h"
 #include "printf.h"
+#include "klog.h"
 #include "proc.h"
 #include "timer.h"
 #include "net.h"
@@ -51,7 +52,7 @@ void icmp_input(struct pbuf *p, uint32 src_ip)
     if (ih->type != ICMP_ECHO_REQUEST)
         return;
 
-    printf("net: ping from %d.%d.%d.%d seq=%d, replying\n",
+    klog("net", "ping from %d.%d.%d.%d seq=%d, replying",
            (src_ip >> 24) & 0xFF, (src_ip >> 16) & 0xFF,
            (src_ip >>  8) & 0xFF, (src_ip      ) & 0xFF,
            ntohs(ih->seq));

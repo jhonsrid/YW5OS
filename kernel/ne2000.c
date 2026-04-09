@@ -37,6 +37,7 @@
 #include "x86.h"
 #include "string.h"
 #include "printf.h"
+#include "klog.h"
 #include "pic.h"
 #include "trap.h"
 #include "ne2000.h"
@@ -184,7 +185,7 @@ int ne2000_init(void)
         for (volatile int j = 0; j < 100; j++) (void)inb(0x80);
     }
     if (!(inb(NE_ISR) & ISR_RST)) {
-        printf("ne2000: not detected at 0x%x\n", NE_BASE);
+        klog("ne2000", "not detected at 0x%x", NE_BASE);
         ne_present = 0;
         return -1;
     }
@@ -231,7 +232,7 @@ int ne2000_init(void)
     pic_unmask(NE_IRQ);
     ne_present = 1;
 
-    printf("ne2000: base=0x%x irq=%d mac=%x:%x:%x:%x:%x:%x\n",
+    klog("ne2000", "base=0x%x irq=%d mac=%x:%x:%x:%x:%x:%x",
            NE_BASE, NE_IRQ,
            ne_mac[0], ne_mac[1], ne_mac[2],
            ne_mac[3], ne_mac[4], ne_mac[5]);

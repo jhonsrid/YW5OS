@@ -25,7 +25,9 @@ typedef uint32_t uint32;
 #define MAXFILE     (NDIRECT + NINDIRECT + NDINDIRECT)  /* ~8 MB */
 
 #define ROOTINO     1       /* Root inode number (0 is unused) */
-#define DIRSIZ      30      /* Max filename length */
+#define DIRSIZ      127     /* Max filename length (struct dirent
+                                is 2 + 127 = 129, padded to 130 by
+                                u16 alignment of `inum`) */
 
 /* Inode types */
 #define T_DIR       1

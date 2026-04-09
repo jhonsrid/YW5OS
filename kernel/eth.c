@@ -16,6 +16,7 @@
 #include "types.h"
 #include "string.h"
 #include "printf.h"
+#include "klog.h"
 #include "net.h"
 #include "ne2000.h"
 
@@ -27,13 +28,6 @@ uint32 net_our_ip      = ((10u << 24) | (0u << 16) | (2u << 8) | 15u);
 uint32 net_gateway_ip  = ((10u << 24) | (0u << 16) | (2u << 8) |  2u);
 uint32 net_netmask     = 0xFFFFFF00u;
 uint32 net_dns_server  = 0;
-
-static void print_ip(const char *label, uint32 ip)
-{
-    printf("%s%d.%d.%d.%d", label,
-           (ip >> 24) & 0xFF, (ip >> 16) & 0xFF,
-           (ip >>  8) & 0xFF,  ip        & 0xFF);
-}
 
 void net_init(void)
 {
@@ -47,22 +41,26 @@ void net_init(void)
        net_* variables. */
     dhcp_start();
     if (dhcp_wait(3000) < 0)
-        printf("net: DHCP timed out, using static fallback\n");
+        klog("net", "DHCP timed out, using static fallback");
 
-    /* Two-line summary. The MAC is already printed by ne2000_init.
-       Line 1 = address + routing, line 2 = DHCP-supplied extras. */
-    print_ip("net: ip=",   net_our_ip);
-    print_ip(" mask=",     net_netmask);
-    print_ip(" gw=",       net_gateway_ip);
-    printf("\n");
+    klog("net", "ip=%d.%d.%d.%d mask=%d.%d.%d.%d gw=%d.%d.%d.%d",
+         (net_our_ip >> 24) & 0xFF, (net_our_ip >> 16) & 0xFF,
+         (net_our_ip >>  8) & 0xFF,  net_our_ip        & 0xFF,
+         (net_netmask >> 24) & 0xFF, (net_netmask >> 16) & 0xFF,
+         (net_netmask >>  8) & 0xFF,  net_netmask        & 0xFF,
+         (net_gateway_ip >> 24) & 0xFF, (net_gateway_ip >> 16) & 0xFF,
+         (net_gateway_ip >>  8) & 0xFF,  net_gateway_ip        & 0xFF);
 
-    print_ip("net: dns=",  net_dns_server);
     uint32 lease = dhcp_get_lease();
     if (lease)
-        printf(" lease=%us", lease);
+        klog("net", "dns=%d.%d.%d.%d lease=%us",
+             (net_dns_server >> 24) & 0xFF, (net_dns_server >> 16) & 0xFF,
+             (net_dns_server >>  8) & 0xFF,  net_dns_server        & 0xFF,
+             lease);
     else
-        printf(" lease=static");
-    printf("\n");
+        klog("net", "dns=%d.%d.%d.%d lease=static",
+             (net_dns_server >> 24) & 0xFF, (net_dns_server >> 16) & 0xFF,
+             (net_dns_server >>  8) & 0xFF,  net_dns_server        & 0xFF);
 }
 
 void eth_input(struct pbuf *p)

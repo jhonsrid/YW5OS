@@ -32,6 +32,28 @@ int main(int argc, char **argv)
         }
     }
 
+    /* System services to launch once at boot, after kernel init has
+       completed but before the interactive shell starts. Each entry
+       is a NULL-terminated argv. Services are fire-and-forget: init
+       will reap their zombies in its wait loop but won't restart
+       them if they exit. */
+    static char *services[][4] = {
+        { "/bin/telnetd", 0 },
+    };
+    int nservices = sizeof(services) / sizeof(services[0]);
+    for (int i = 0; i < nservices; i++) {
+        int spid = fork();
+        if (spid < 0) {
+            printf("init: fork for %s failed\n", services[i][0]);
+            continue;
+        }
+        if (spid == 0) {
+            exec(services[i][0], services[i]);
+            printf("init: exec %s failed\n", services[i][0]);
+            exit(1);
+        }
+    }
+
     printf("starting shell...\n");
 
     for (;;) {

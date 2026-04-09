@@ -127,7 +127,15 @@ static void putc_raw(int c)
             cur_col--;
             buf[cur_row * VGA_COLS + cur_col] = (VGA_ATTR << 8) | ' ';
         }
-    } else if ((unsigned char)c >= 0x20 && (unsigned char)c < 0x7F) {
+    } else {
+        /* Everything else is rendered as a CP437 glyph straight from
+           the BIOS-provided VGA character ROM. That covers printable
+           ASCII (0x20..0x7E), the rubout cell at 0x7F, and the full
+           upper half (0x80..0xFF) used for box-drawing, accents, and
+           the smiley/heart/etc. low-byte glyphs (0x01..0x07,
+           0x0B, 0x0E..0x1F). The four explicit control bytes
+           handled above (\b \n \r \f) are filtered out before
+           reaching here. */
         buf[cur_row * VGA_COLS + cur_col] = (VGA_ATTR << 8) | (unsigned char)c;
         cur_col++;
         if (cur_col >= VGA_COLS) {

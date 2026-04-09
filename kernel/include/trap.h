@@ -127,5 +127,8 @@ struct trapframe {
 #define SYS_accept    51
 #define SYS_connect   52
 #define SYS_ping      53
+#define SYS_ps        54
+#define SYS_rlog      55
+#define SYS_klog_dump 56
 
 void trap(struct trapframe *tf);

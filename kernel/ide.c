@@ -10,6 +10,7 @@
 #include "buf.h"
 #include "fs.h"
 #include "printf.h"
+#include "klog.h"
 
 #define IDE_DATA      0x1F0
 #define IDE_ERROR     0x1F1
@@ -75,9 +76,9 @@ void ide_init(void)
        first ide_rw will panic loudly if reads don't work. */
     uint8 st = inb(IDE_STATUS);
     if (st == 0 || st == 0xFF)
-        printf("ide: no primary master? (status=0x%x)\n", st);
+        klog("ide", "no primary master? (status=0x%x)", st);
     else
-        printf("ide: primary master ready (status=0x%x, fs_lba_offset=%u)\n",
+        klog("ide", "primary master ready (status=0x%x, fs_lba_offset=%u)",
                st, (uint32)FS_LBA_OFFSET);
 }
 

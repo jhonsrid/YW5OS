@@ -11,6 +11,7 @@
 #include "kalloc.h"
 #include "vm.h"
 #include "printf.h"
+#include "klog.h"
 
 extern char __end[];
 
@@ -80,7 +81,7 @@ void kinit(uint32 phys_top)
     for (uint32 a = start; a + PAGE_SIZE <= end; a += PAGE_SIZE)
         kfree((void *)a);
 
-    printf("kinit: %u free pages (%u MB), phys_top=0x%x\n",
+    klog("kinit", "%u free pages (%u MB), phys_top=0x%x",
            kmem.nfree, (kmem.nfree * PAGE_SIZE) / (1024 * 1024),
            phys_top);
 }

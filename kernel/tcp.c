@@ -24,6 +24,7 @@
 #include "x86.h"
 #include "string.h"
 #include "printf.h"
+#include "klog.h"
 #include "proc.h"
 #include "timer.h"
 #include "net.h"
@@ -39,8 +40,8 @@ enum tcp_state {
 };
 
 #define NTCB         16
-#define TX_BUF_SIZE  4096
-#define RX_BUF_SIZE  4096
+#define TX_BUF_SIZE  8192
+#define RX_BUF_SIZE  8192
 #define ACCEPT_Q_SIZE 8
 
 /* Retransmit slot per TCB. We track at most one in-flight segment
@@ -256,7 +257,7 @@ static void tcp_resend(struct tcb *t)
     if (!t->rt_pending)
         return;
     tcp_emit(t, t->rt_seq, t->rt_flags, t->rt_buf, t->rt_len);
-    printf("tcp: retransmit (attempt %d, seq %u, len %d, flags 0x%x)\n",
+    klog("tcp", "retransmit (attempt %d, seq %u, len %d, flags 0x%x)",
            t->rt_attempts + 1, t->rt_seq, t->rt_len, t->rt_flags);
 }
 
@@ -275,7 +276,7 @@ void tcp_tick(void)
             continue;
 
         if (t->rt_attempts >= RT_MAX_ATTEMPTS) {
-            printf("tcp: giving up on connection (max retries)\n");
+            klog("tcp", "giving up on connection (max retries)");
             tcb_free(t);
             continue;
         }
@@ -329,7 +330,7 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
     uint16 got = tcp_checksum(th, p->len, src_ip, OUR_IP);
     th->checksum = want;
     if (got != want) {
-        printf("tcp: bad checksum want=%x got=%x\n", want, got);
+        klog("tcp", "bad checksum want=%x got=%x", want, got);
         return;
     }
 
@@ -356,7 +357,7 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
                 return;     /* nothing listening */
             t = tcb_alloc();
             if (!t) {
-                printf("tcp: SYN drop, TCB pool full\n");
+                klog("tcp", "SYN drop, TCB pool full");
                 return;
             }
             t->local_port  = dst_port;
@@ -370,7 +371,7 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
     }
 
     if (flags & TCP_RST) {
-        printf("tcp: RST received\n");
+        klog("tcp", "RST received");
         if (t->parent)
             tcb_free(t);
         else if (t->state != TCP_LISTEN)
@@ -394,7 +395,7 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
         t->snd_nxt     = t->iss;
         t->snd_wnd     = ntohs(th->window);
 
-        printf("tcp: SYN from %d.%d.%d.%d:%d (parent listener port %d)\n",
+        klog("tcp", "SYN from %d.%d.%d.%d:%d (parent listener port %d)",
                (src_ip >> 24) & 0xFF, (src_ip >> 16) & 0xFF,
                (src_ip >>  8) & 0xFF,  src_ip        & 0xFF,
                src_port, dst_port);
@@ -415,7 +416,7 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
         t->snd_wnd = ntohs(th->window);
         t->state   = TCP_ESTABLISHED;
         tcp_clear_rt(t);    /* SYN was acked */
-        printf("tcp: SYN+ACK received, ESTABLISHED\n");
+        klog("tcp", "SYN+ACK received, ESTABLISHED");
         tcp_send(t, TCP_ACK, 0, 0);
         wakeup(&t->state);
         return;
@@ -430,14 +431,14 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
         t->snd_wnd = ntohs(th->window);
         t->state   = TCP_ESTABLISHED;
         tcp_clear_rt(t);    /* SYN+ACK was acked */
-        printf("tcp: ESTABLISHED\n");
+        klog("tcp", "ESTABLISHED");
 
         if (t->parent) {
             /* Push to parent's accept queue and wake the listener. */
             struct tcb *l = t->parent;
             int next = (l->accept_q_head + 1) % ACCEPT_Q_SIZE;
             if (next == l->accept_q_tail) {
-                printf("tcp: accept queue full, dropping connection\n");
+                klog("tcp", "accept queue full, dropping connection");
                 tcb_free(t);
                 return;
             }
@@ -489,7 +490,7 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
             t->rcv_nxt++;
             t->state = TCP_CLOSE_WAIT;
             t->peer_closed = 1;
-            printf("tcp: peer FIN, CLOSE_WAIT\n");
+            klog("tcp", "peer FIN, CLOSE_WAIT");
             wakeup(&t->rx_buf);
             wakeup(&t->state);
         }
@@ -504,7 +505,7 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
 
     case TCP_LAST_ACK: {
         if ((flags & TCP_ACK) && ack == t->snd_nxt) {
-            printf("tcp: connection closed\n");
+            klog("tcp", "connection closed");
             tcb_free(t);
         }
         return;
@@ -544,7 +545,7 @@ int tcp_socket_listen(struct tcb *t)
     t->state         = TCP_LISTEN;
     t->accept_q_head = 0;
     t->accept_q_tail = 0;
-    printf("tcp: listening on port %d\n", t->local_port);
+    klog("tcp", "listening on port %d", t->local_port);
     return 0;
 }
 
@@ -590,7 +591,7 @@ int tcp_socket_connect(struct tcb *t, uint32 dst_ip, uint16 dst_port)
     t->peer_closed = 0;
     t->parent      = 0;
 
-    printf("tcp: connecting to %d.%d.%d.%d:%d from local port %d\n",
+    klog("tcp", "connecting to %d.%d.%d.%d:%d from local port %d",
            (dst_ip >> 24) & 0xFF, (dst_ip >> 16) & 0xFF,
            (dst_ip >>  8) & 0xFF,  dst_ip        & 0xFF,
            dst_port, t->local_port);
@@ -624,7 +625,20 @@ int tcp_socket_read(struct tcb *t, char *dst, int n)
     int copy = (n < t->rx_len) ? n : t->rx_len;
     memmove(dst, t->rx_buf, copy);
     memmove(t->rx_buf, t->rx_buf + copy, t->rx_len - copy);
+    int prev_len = t->rx_len;
     t->rx_len -= copy;
+
+    /* Window update: if draining the buffer just freed a substantial
+     * amount of space, push an ACK so the peer learns about the new
+     * window without having to fall back on a zero-window probe.
+     * Without this, a payload that exactly fills the rx buffer parks
+     * the peer in zero-window state for a full RTO (~1 s) per chunk
+     * — which is what made hostfs reads of 4 KiB chunks crawl. */
+    int half = RX_BUF_SIZE / 2;
+    if (prev_len >= half && t->rx_len < half &&
+        (t->state == TCP_ESTABLISHED || t->state == TCP_CLOSE_WAIT)) {
+        tcp_send(t, TCP_ACK, 0, 0);
+    }
     return copy;
 }
 
@@ -665,7 +679,7 @@ void tcp_socket_close(struct tcb *t)
             tcp_flush_tx(t);
         tcp_send(t, TCP_FIN | TCP_ACK, 0, 0);
         t->state = TCP_LAST_ACK;
-        printf("tcp: app close, LAST_ACK\n");
+        klog("tcp", "app close, LAST_ACK");
         /* tcp_input will free the TCB once the peer ACKs our FIN. */
         return;
     }

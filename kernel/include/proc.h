@@ -61,6 +61,10 @@ struct proc {
     int               in_signal;
     struct file      *ofile[NOFILE];
     struct inode     *cwd;
+    char              cwd_remote[256]; /* if non-empty, current dir is on
+                                          /host (the inode `cwd` is then
+                                          held at root just for safety) */
+    char              name[16];        /* basename of last exec'd image */
     int               fb_mapped;       /* set by sys_fbmap when this
                                           process has put the card in
                                           VGA Mode X. exit() uses it
@@ -95,6 +99,18 @@ void  sigreturn(void);
 /* Release any Mode X mapping `p` holds, dropping the card back to
  * BIOS text mode 3. Idempotent — safe when fb_mapped is clear. */
 void  proc_release_fb(struct proc *p);
+
+/* Snapshot for sys_ps. Layout must match the user-side struct ps_entry
+ * in user/ulib.h. */
+struct ps_entry {
+    int    pid;
+    int    ppid;
+    int    state;       /* enum procstate value */
+    uint32 sz;
+    char   name[16];
+};
+
+int   proc_ps(struct ps_entry *out, int max);
 
 extern void swtch(struct context **old, struct context *newc);
 extern void trapret(void);           /* in vectors.S */

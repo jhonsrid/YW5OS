@@ -15,6 +15,7 @@
 #include "stat.h"
 #include "proc.h"
 #include "printf.h"
+#include "klog.h"
 #include "string.h"
 #include "x86.h"
 
@@ -39,7 +40,7 @@ void fsinit(int dev)
     if (sb.magic != FSMAGIC)
         panic("fsinit: invalid filesystem (bad magic %x)", sb.magic);
 
-    printf("fsinit: %u MiB (%u blocks @ %u B), nblocks=%u ninodes=%u nlog=%u\n",
+    klog("fsinit", "%u MiB (%u blocks @ %u B), nblocks=%u ninodes=%u nlog=%u",
            (sb.size * BSIZE) / (1024u * 1024u),
            sb.size, BSIZE, sb.nblocks, sb.ninodes, sb.nlog);
 }

@@ -25,7 +25,7 @@ typedef unsigned int   uint32;
 #define NDINDIRECT  (NINDIRECT * NINDIRECT)
 #define MAXFILE     (NDIRECT + NINDIRECT + NDINDIRECT)
 #define ROOTINO     1
-#define DIRSIZ      30
+#define DIRSIZ      127     /* must match kernel/include/fs.h */
 #define T_DIR       1
 #define T_FILE      2
 #define T_DEVICE    3
@@ -272,7 +272,10 @@ int main(int argc, char *argv[])
     }
 
     assert(BSIZE % sizeof(struct dinode) == 0);
-    assert(BSIZE % sizeof(struct dirent) == 0);
+    /* dirent is 130 bytes (2 + 127, padded for u16 alignment) and
+       does NOT divide BSIZE evenly — that's fine: both iappend
+       (mkfs) and readi (kernel) handle block-spanning records by
+       splitting at the boundary. */
 
     fsfd = open(argv[1], O_RDWR | O_CREAT | O_TRUNC, 0666);
     if (fsfd < 0) {

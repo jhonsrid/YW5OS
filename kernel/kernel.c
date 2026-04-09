@@ -42,6 +42,8 @@ extern void sb16_init(void);
 extern void audioinit(void);
 extern int  ne2000_init(void);
 extern void net_init(void);
+extern void klog_init(void);
+extern void hostfs_init(void);
 extern void vga_text_clear(void);
 extern void vga_text_disable_hw_cursor(void);
 
@@ -78,6 +80,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
        the CRTC — no init needed. */
     vga_text_clear();
     uart_init();
+    klog_init();
 
     printf("\nyw5os/i386 booting\n");
     printf("  loader magic    = 0x%x\n", mb_magic);
@@ -124,30 +127,36 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
         phys_top = 8u * 1024 * 1024;        /* 8 MiB conservative */
     }
 
+    /* Bring up the GDT/IDT/PIC before anything that might klog: the
+       klog spinlock's release() unconditionally sti()s, so the very
+       first klog() call needs the interrupt machinery installed (or
+       a spurious IRQ on a NULL IDT vector triple-faults the box). */
+    gdt_init();
+    idt_init();
+    pic_init();
+
     kinit(phys_top);
 
     ide_init();
     binit();
 
-    gdt_init();
-
-    idt_init();
-
-    pic_init();
-
     timer_init();
 
     consoleinit();
     kbd_init();
-    uart_intr_enable();
-    pic_unmask(4);                       /* IRQ4 = COM1 */
-    uart_drain();                        /* swallow anything already buffered */
+    if (uart_is_present()) {
+        uart_intr_enable();
+        pic_unmask(4);                   /* IRQ4 = COM1 */
+        uart_drain();                    /* swallow anything already buffered */
+    }
 
     sb16_init();
     audioinit();
 
     if (ne2000_init() == 0)
         net_init();
+
+    hostfs_init();
 
     fsinit(0);
     initlog(0, &sb);

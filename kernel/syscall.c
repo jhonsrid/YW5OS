@@ -26,6 +26,8 @@
 #include "vga_mode13.h"
 #include "opl3.h"
 #include "net.h"
+#include "klog.h"
+#include "hostfs.h"
 
 extern int  console_readraw(void);
 extern int  console_readraw_nb(void);
@@ -37,6 +39,21 @@ extern int  audioflush(void);
 #define A2(tf) ((tf)->edx)
 #define A3(tf) ((tf)->esi)
 #define A4(tf) ((tf)->edi)
+
+/* True if curproc holds an open fd referring to the local kernel
+ * console (a FD_DEVICE with major == CONSOLE). Used to gate syscalls
+ * that touch hardware bound to whoever's at the keyboard/screen — a
+ * remote shell over telnet has only socket fds, so it would silently
+ * steal keystrokes or fight over the framebuffer otherwise. */
+static int proc_has_console(void)
+{
+    for (int fd = 0; fd < NOFILE; fd++) {
+        struct file *f = curproc->ofile[fd];
+        if (f && f->type == FD_DEVICE && f->major == CONSOLE)
+            return 1;
+    }
+    return 0;
+}
 
 static int fdalloc(struct file *f)
 {
@@ -92,8 +109,39 @@ static int sys_fstat(int fd, struct stat *st)
     return filestat(curproc->ofile[fd], st);
 }
 
+static int useraddr_ok(uint32 va);    /* defined later in this file */
+static void normalize_abs(char *out, int outsz, const char *in);
+static int resolve_remote_relative(const char *path, char *out, int outsz);
+
 static int sys_open(const char *path, int omode)
 {
+    if (!useraddr_ok((uint32)path))
+        return -1;
+
+    /* If we're inside the /host tree and `path` is relative,
+       splice it onto the remote cwd so the rest of the function
+       can treat it like an absolute /host/... path. */
+    char rresolved[256];
+    if (resolve_remote_relative(path, rresolved, sizeof(rresolved)))
+        path = rresolved;
+
+    /* /host paths bypass the disk filesystem entirely. */
+    if (hostfs_is_remote_path(path)) {
+        int rfd = hostfs_open(path, omode);
+        if (rfd < 0) return -1;
+        struct file *f = filealloc();
+        if (!f) { hostfs_close(rfd); return -1; }
+        int fd = fdalloc(f);
+        if (fd < 0) { fileclose(f); hostfs_close(rfd); return -1; }
+        f->type     = FD_REMOTE;
+        f->major    = rfd;
+        f->off      = 0;
+        f->ip       = 0;
+        f->readable = !(omode & O_WRONLY);
+        f->writable = (omode & O_WRONLY) || (omode & O_RDWR);
+        return fd;
+    }
+
     begin_op();
 
     struct inode *ip;
@@ -172,6 +220,13 @@ static int sys_open(const char *path, int omode)
 
 static int sys_mknod(const char *path, int major, int minor)
 {
+    if (!useraddr_ok((uint32)path)) return -1;
+    char rresolved[256];
+    if (resolve_remote_relative(path, rresolved, sizeof(rresolved)))
+        path = rresolved;
+    if (hostfs_is_remote_path(path))
+        return -1;     /* /host is read-only in v1 */
+
     begin_op();
     char name[DIRSIZ] = {0};
     struct inode *dp = nameiparent(path, name);
@@ -194,6 +249,13 @@ static int sys_mknod(const char *path, int major, int minor)
 
 static int sys_mkdir(const char *path)
 {
+    if (!useraddr_ok((uint32)path)) return -1;
+    char rresolved[256];
+    if (resolve_remote_relative(path, rresolved, sizeof(rresolved)))
+        path = rresolved;
+    if (hostfs_is_remote_path(path))
+        return -1;     /* /host is read-only in v1 */
+
     begin_op();
     char name[DIRSIZ] = {0};
     struct inode *dp = nameiparent(path, name);
@@ -216,8 +278,61 @@ static int sys_mkdir(const char *path)
 
 static int sys_chdir(const char *path)
 {
+    if (!useraddr_ok((uint32)path)) return -1;
+
+    /* Build the absolute target. Three cases:
+     *   - absolute path  → just normalise
+     *   - relative path while already inside /host → prepend cwd_remote
+     *   - relative path on the disk fs → leave it as-is so the
+     *     existing inode-based namei walks from curproc->cwd
+     */
+    char abs_path[256];
+    int have_abs = 0;
+    if (path[0] == '/') {
+        normalize_abs(abs_path, sizeof(abs_path), path);
+        have_abs = 1;
+    } else if (curproc->cwd_remote[0]) {
+        char tmp[400];
+        int op = 0;
+        for (int i = 0; curproc->cwd_remote[i] && op < (int)sizeof(tmp) - 1; i++)
+            tmp[op++] = curproc->cwd_remote[i];
+        if (op < (int)sizeof(tmp) - 1) tmp[op++] = '/';
+        for (int i = 0; path[i] && op < (int)sizeof(tmp) - 1; i++)
+            tmp[op++] = path[i];
+        tmp[op] = 0;
+        normalize_abs(abs_path, sizeof(abs_path), tmp);
+        have_abs = 1;
+    }
+
+    /* Did we land on the remote tree? */
+    if (have_abs && hostfs_is_remote_path(abs_path)) {
+        struct stat st;
+        if (hostfs_stat_path(abs_path, &st) < 0) return -1;
+        if (st.type != T_DIR) return -1;
+
+        int n = 0;
+        while (abs_path[n] && n < (int)sizeof(curproc->cwd_remote) - 1) {
+            curproc->cwd_remote[n] = abs_path[n];
+            n++;
+        }
+        curproc->cwd_remote[n] = 0;
+
+        /* Park the inode-cwd at the disk root for safety, in case
+           any path-using syscall I forgot to teach about
+           cwd_remote falls through to namei(). */
+        begin_op();
+        iput(curproc->cwd);
+        curproc->cwd = iget(0, ROOTINO);
+        ilock(curproc->cwd);
+        iunlock(curproc->cwd);
+        end_op();
+        return 0;
+    }
+
+    /* Disk-fs chdir. */
+    const char *use_path = have_abs ? abs_path : path;
     begin_op();
-    struct inode *ip = namei(path);
+    struct inode *ip = namei(use_path);
     if (!ip) { end_op(); return -1; }
     ilock(ip);
     if (ip->type != T_DIR) {
@@ -229,11 +344,20 @@ static int sys_chdir(const char *path)
     iput(curproc->cwd);
     curproc->cwd = ip;
     end_op();
+    /* Leaving any previous remote cwd. */
+    curproc->cwd_remote[0] = 0;
     return 0;
 }
 
 static int sys_unlink(const char *path)
 {
+    if (!useraddr_ok((uint32)path)) return -1;
+    char rresolved[256];
+    if (resolve_remote_relative(path, rresolved, sizeof(rresolved)))
+        path = rresolved;
+    if (hostfs_is_remote_path(path))
+        return -1;     /* /host is read-only in v1 */
+
     begin_op();
     char name[DIRSIZ] = {0};
     struct inode *dp = nameiparent(path, name);
@@ -287,6 +411,16 @@ static int sys_unlink(const char *path)
 
 static int sys_link(const char *oldpath, const char *newpath)
 {
+    if (!useraddr_ok((uint32)oldpath) || !useraddr_ok((uint32)newpath))
+        return -1;
+    char roldbuf[256], rnewbuf[256];
+    if (resolve_remote_relative(oldpath, roldbuf, sizeof(roldbuf)))
+        oldpath = roldbuf;
+    if (resolve_remote_relative(newpath, rnewbuf, sizeof(rnewbuf)))
+        newpath = rnewbuf;
+    if (hostfs_is_remote_path(oldpath) || hostfs_is_remote_path(newpath))
+        return -1;     /* /host is read-only in v1 */
+
     begin_op();
     struct inode *ip = namei(oldpath);
     if (!ip) { end_op(); return -1; }
@@ -339,7 +473,32 @@ static int sys_pipe(int *fdarray)
 
 #define MAXARG 16
 
-static int loadseg(pde_t *pgdir, uint32 vaddr, struct inode *ip,
+/* Source-of-bytes abstraction for sys_exec(). The body of exec doesn't
+ * care whether the binary lives on the disk fs or under /host — both
+ * cases just need: how big is it, and read N bytes at offset O. */
+struct exec_src {
+    int           kind;     /* 0 = disk inode, 1 = hostfs rfd */
+    struct inode *ip;
+    int           rfd;
+};
+
+static int exec_read(struct exec_src *src, void *buf, uint32 off, int n)
+{
+    if (src->kind == 0)
+        return readi(src->ip, (char *)buf, off, (uint32)n);
+    uint32 o = off;
+    return hostfs_read(src->rfd, (char *)buf, &o, n);
+}
+
+static uint32 exec_size(struct exec_src *src)
+{
+    if (src->kind == 0)
+        return src->ip->size;
+    int sz = hostfs_filesize(src->rfd);
+    return sz < 0 ? 0 : (uint32)sz;
+}
+
+static int loadseg(pde_t *pgdir, uint32 vaddr, struct exec_src *src,
                    uint32 offset, uint32 filesz, uint32 memsz, uint32 perm)
 {
     for (uint32 off = 0; off < memsz; off += 4096) {
@@ -349,7 +508,7 @@ static int loadseg(pde_t *pgdir, uint32 vaddr, struct inode *ip,
         if (off < filesz) {
             uint32 n = 4096;
             if (filesz - off < n) n = filesz - off;
-            if (readi(ip, page, offset + off, n) != (int)n) {
+            if (exec_read(src, page, offset + off, (int)n) != (int)n) {
                 kfree(page);
                 return -1;
             }
@@ -373,6 +532,102 @@ static int useraddr_ok(uint32 va)
     return va != 0 && va < KERNBASE && va < USER_BASE + curproc->sz;
 }
 
+/* Normalise an absolute path: collapse "//" runs, drop "." segments,
+ * pop one parent on "..", strip a trailing slash. The result is
+ * always absolute and starts with "/". Out buffer must be at least
+ * 2 bytes; truncates silently on overflow. */
+static void normalize_abs(char *out, int outsz, const char *in)
+{
+    if (outsz < 2) return;
+    int op = 0;
+    out[op++] = '/';
+
+    int i = 0;
+    while (in[i]) {
+        while (in[i] == '/') i++;
+        if (!in[i]) break;
+
+        char comp[64];
+        int ci = 0;
+        while (in[i] && in[i] != '/') {
+            if (ci < (int)sizeof(comp) - 1)
+                comp[ci++] = in[i];
+            i++;
+        }
+        comp[ci] = 0;
+        if (ci == 0) continue;
+
+        if (comp[0] == '.' && comp[1] == 0) continue;
+        if (comp[0] == '.' && comp[1] == '.' && comp[2] == 0) {
+            /* Pop one trailing component, leaving the leading '/'. */
+            if (op > 1) {
+                op--;                              /* drop trailing '/' */
+                while (op > 0 && out[op - 1] != '/')
+                    op--;
+            }
+            continue;
+        }
+
+        if (op + ci + 1 >= outsz) return;          /* overflow */
+        memmove(out + op, comp, ci);
+        op += ci;
+        if (op + 1 < outsz) out[op++] = '/';
+    }
+
+    if (op > 1 && out[op - 1] == '/')              /* strip trailing / */
+        op--;
+    out[op] = 0;
+}
+
+/* If the calling process is currently cd'd inside /host (i.e.
+ * curproc->cwd_remote is set) and `path` is relative, build the
+ * absolute remote path "<cwd_remote>/<path>" into `out`, normalise
+ * it, and return 1 (caller should use `out` from now on). Returns
+ * 0 if no remote-relative resolution is required, in which case
+ * the caller should keep using the original `path` as-is. */
+static int resolve_remote_relative(const char *path, char *out, int outsz)
+{
+    if (!curproc || curproc->cwd_remote[0] == 0)
+        return 0;
+    if (path[0] == '/')
+        return 0;
+
+    char tmp[400];
+    int op = 0;
+    for (int i = 0; curproc->cwd_remote[i] && op < (int)sizeof(tmp) - 1; i++)
+        tmp[op++] = curproc->cwd_remote[i];
+    if (op < (int)sizeof(tmp) - 1) tmp[op++] = '/';
+    for (int i = 0; path[i] && op < (int)sizeof(tmp) - 1; i++)
+        tmp[op++] = path[i];
+    tmp[op] = 0;
+
+    normalize_abs(out, outsz, tmp);
+    return 1;
+}
+
+/* Copy a NUL-terminated string from user space into a kernel buffer,
+ * stopping at the first NUL, the destination capacity, or the user's
+ * allocation boundary — whichever comes first. Always NUL-terminates.
+ * Returns 0 on success, -1 if `uva` is not a valid user address. */
+static int copy_str_from_user(char *dst, int dstmax, uint32 uva)
+{
+    if (dstmax <= 0 || !useraddr_ok(uva))
+        return -1;
+    uint32 user_top = USER_BASE + curproc->sz;
+    int avail = (int)(user_top - uva);
+    if (avail > dstmax)
+        avail = dstmax;
+    int i;
+    for (i = 0; i < avail - 1; i++) {
+        char c = ((const char *)uva)[i];
+        dst[i] = c;
+        if (c == 0)
+            return 0;
+    }
+    dst[i] = 0;
+    return 0;
+}
+
 static int sys_exec(const char *path, char **argv)
 {
     char  kargv[MAXARG][64];
@@ -380,6 +635,13 @@ static int sys_exec(const char *path, char **argv)
 
     if (!useraddr_ok((uint32)path))
         return -1;
+
+    /* Resolve relative paths against the remote cwd if applicable.
+       The actual loader (exec_read / loadseg / exec_size) handles
+       both disk inodes and hostfs rfds via the exec_src abstraction. */
+    char rresolved[256];
+    if (resolve_remote_relative(path, rresolved, sizeof(rresolved)))
+        path = rresolved;
 
     if (argv) {
         if (!useraddr_ok((uint32)argv))
@@ -400,24 +662,35 @@ static int sys_exec(const char *path, char **argv)
         }
     }
 
-    begin_op();
-    struct inode *ip = namei(path);
-    if (!ip) { end_op(); return -1; }
-    ilock(ip);
+    /* Open the source. Two backends:
+     *   - hostfs (/host/...): hostfs_open returns an rfd; no log txn.
+     *   - disk fs:           namei + ilock the inode, inside begin_op.
+     * From here on out, exec_read / exec_size hide which one we have. */
+    struct exec_src src = { 0, 0, -1 };
+    int log_active = 0;
+    pde_t *newpg = 0;
 
-    uint32 filesz = ip->size;
-    if (filesz == 0) {
-        iunlockput(ip);
-        end_op();
-        return -1;
+    if (hostfs_is_remote_path(path)) {
+        int rfd = hostfs_open(path, O_RDONLY);
+        if (rfd < 0) return -1;
+        src.kind = 1;
+        src.rfd  = rfd;
+    } else {
+        begin_op();
+        log_active = 1;
+        struct inode *ip = namei(path);
+        if (!ip) { end_op(); return -1; }
+        ilock(ip);
+        src.kind = 0;
+        src.ip   = ip;
     }
 
-    pde_t *newpg = uvmcreate();
-    if (!newpg) {
-        iunlockput(ip);
-        end_op();
-        return -1;
-    }
+    uint32 filesz = exec_size(&src);
+    if (filesz == 0)
+        goto bad;
+
+    newpg = uvmcreate();
+    if (!newpg) goto bad;
 
     uint32 perm = PTE_W | PTE_U;
     uint32 entry_addr = 0;
@@ -425,7 +698,7 @@ static int sys_exec(const char *path, char **argv)
 
     struct elfhdr elf;
     if (filesz >= sizeof(elf) &&
-        readi(ip, (char *)&elf, 0, sizeof(elf)) == sizeof(elf) &&
+        exec_read(&src, &elf, 0, sizeof(elf)) == (int)sizeof(elf) &&
         elf.magic == ELF_MAGIC) {
 
         entry_addr = elf.entry;
@@ -433,7 +706,8 @@ static int sys_exec(const char *path, char **argv)
         for (uint32 i = 0; i < elf.phnum; i++) {
             uint32 phoff = elf.phoff + i * sizeof(ph);
             if (phoff + sizeof(ph) > filesz) goto bad;
-            if (readi(ip, (char *)&ph, phoff, sizeof(ph)) != sizeof(ph)) goto bad;
+            if (exec_read(&src, &ph, phoff, sizeof(ph)) != (int)sizeof(ph))
+                goto bad;
             if (ph.type != PT_LOAD || ph.memsz == 0) continue;
 
             uint32 va_start = PGROUNDDOWN_(ph.vaddr);
@@ -442,7 +716,7 @@ static int sys_exec(const char *path, char **argv)
             uint32 file_sz  = ph.filesz + (ph.vaddr - va_start);
             uint32 mem_sz   = va_end - va_start;
 
-            if (loadseg(newpg, va_start, ip, file_off, file_sz, mem_sz, perm) < 0)
+            if (loadseg(newpg, va_start, &src, file_off, file_sz, mem_sz, perm) < 0)
                 goto bad;
             if (va_end > end_addr)
                 end_addr = va_end;
@@ -450,13 +724,19 @@ static int sys_exec(const char *path, char **argv)
     } else {
         entry_addr = USER_BASE;
         end_addr   = USER_BASE + PGROUNDUP_(filesz);
-        if (loadseg(newpg, USER_BASE, ip, 0, filesz, filesz, perm) < 0)
+        if (loadseg(newpg, USER_BASE, &src, 0, filesz, filesz, perm) < 0)
             goto bad;
     }
 
-    iunlockput(ip);
-    end_op();
-    ip = 0;
+    /* All bytes loaded into newpg — release the source. */
+    if (src.kind == 0) {
+        iunlockput(src.ip);
+        src.ip = 0;
+    } else {
+        hostfs_close(src.rfd);
+        src.rfd = -1;
+    }
+    if (log_active) { end_op(); log_active = 0; }
 
     /* Two stack pages above the loaded image. */
     uint32 stackbase = PGROUNDUP_(end_addr);
@@ -552,6 +832,20 @@ static int sys_exec(const char *path, char **argv)
     curproc->sz    = newsz;
     proc_release_fb(curproc);
 
+    /* Stash the basename of the exec'd image as the process name,
+       for ps and kernel debug output. */
+    {
+        const char *base = path;
+        for (const char *q = path; *q; q++)
+            if (*q == '/') base = q + 1;
+        int n = 0;
+        while (base[n] && n < (int)sizeof(curproc->name) - 1) {
+            curproc->name[n] = base[n];
+            n++;
+        }
+        curproc->name[n] = 0;
+    }
+
     curproc->tf->eip     = entry_addr;
     curproc->tf->useresp = vsp;
     curproc->tf->cs      = (UCODE_SEL) | 3;
@@ -571,10 +865,15 @@ static int sys_exec(const char *path, char **argv)
 
 bad:
     if (newpg) uvmfree(newpg, 0);
-    if (ip) {
-        iunlockput(ip);
-        end_op();
+    if (src.kind == 0 && src.ip) {
+        iunlockput(src.ip);
+        src.ip = 0;
     }
+    if (src.kind == 1 && src.rfd >= 0) {
+        hostfs_close(src.rfd);
+        src.rfd = -1;
+    }
+    if (log_active) end_op();
     return -1;
 }
 
@@ -660,14 +959,22 @@ void syscall(struct trapframe *tf)
             tf->eax = (uint32)-1; break;
         }
         struct file *f = curproc->ofile[fd];
-        if (f->type != FD_INODE) { tf->eax = (uint32)-1; break; }
+        if (f->type != FD_INODE && f->type != FD_REMOTE) {
+            tf->eax = (uint32)-1; break;
+        }
         int newoff;
         if      (whence == 0) newoff = offset;
         else if (whence == 1) newoff = f->off + offset;
         else if (whence == 2) {
-            ilock(f->ip);
-            newoff = f->ip->size + offset;
-            iunlock(f->ip);
+            if (f->type == FD_INODE) {
+                ilock(f->ip);
+                newoff = f->ip->size + offset;
+                iunlock(f->ip);
+            } else {
+                int sz = hostfs_filesize(f->major);
+                if (sz < 0) { tf->eax = (uint32)-1; break; }
+                newoff = sz + offset;
+            }
         } else { tf->eax = (uint32)-1; break; }
         if (newoff < 0) { tf->eax = (uint32)-1; break; }
         f->off  = newoff;
@@ -677,6 +984,16 @@ void syscall(struct trapframe *tf)
     case SYS_stat: {
         const char  *path = (const char *)A0(tf);
         struct stat *st   = (struct stat *)A1(tf);
+        if (!useraddr_ok((uint32)path) || !useraddr_ok((uint32)st)) {
+            tf->eax = (uint32)-1; break;
+        }
+        char rresolved[256];
+        if (resolve_remote_relative(path, rresolved, sizeof(rresolved)))
+            path = rresolved;
+        if (hostfs_is_remote_path(path)) {
+            tf->eax = (uint32)hostfs_stat_path(path, st);
+            break;
+        }
         begin_op();
         struct inode *ip = namei(path);
         if (!ip) { end_op(); tf->eax = (uint32)-1; break; }
@@ -768,6 +1085,18 @@ void syscall(struct trapframe *tf)
         int size   = (int)A1(tf);
         if (size < 2) { tf->eax = (uint32)-1; break; }
 
+        /* Inside /host? Just return the saved remote path string. */
+        if (curproc->cwd_remote[0]) {
+            int n = 0;
+            while (curproc->cwd_remote[n] && n < size - 1) {
+                ubuf[n] = curproc->cwd_remote[n];
+                n++;
+            }
+            ubuf[n] = 0;
+            tf->eax = (uint32)ubuf;
+            break;
+        }
+
         char path[256];
         int pos = 255;
         path[pos] = 0;
@@ -837,12 +1166,15 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_readraw:
+        if (!proc_has_console()) { tf->eax = (uint32)-1; break; }
         tf->eax = (uint32)console_readraw();
         break;
     case SYS_readraw_nb:
+        if (!proc_has_console()) { tf->eax = (uint32)-1; break; }
         tf->eax = (uint32)console_readraw_nb();
         break;
     case SYS_setfgpid:
+        if (!proc_has_console()) { tf->eax = (uint32)-1; break; }
         console_set_fg((int)A0(tf));
         tf->eax = 0;
         break;
@@ -925,9 +1257,52 @@ void syscall(struct trapframe *tf)
         tf->eax = (uint32)kping(ip, seq);
         break;
     }
+    case SYS_rlog: {
+        char ktag[KLOG_TAG_MAX];
+        char kmsg[KLOG_MSG_MAX];
+        if (copy_str_from_user(ktag, sizeof(ktag), A0(tf)) < 0 ||
+            copy_str_from_user(kmsg, sizeof(kmsg), A1(tf)) < 0) {
+            tf->eax = (uint32)-1; break;
+        }
+        /* %s avoids re-formatting any % chars in the user message. */
+        klog(ktag, "%s", kmsg);
+        tf->eax = 0;
+        break;
+    }
+    case SYS_klog_dump: {
+        /* Cap `max` to KLOG_NENTRIES so the bounds-check arithmetic
+           below can't overflow. klog_dump itself never returns more
+           than that anyway, so this only rejects nonsensical asks. */
+        struct klog_entry *out = (struct klog_entry *)A0(tf);
+        int max = (int)A1(tf);
+        if (max <= 0 || max > KLOG_NENTRIES || !useraddr_ok((uint32)out) ||
+            !useraddr_ok((uint32)out + max * sizeof(*out) - 1)) {
+            tf->eax = (uint32)-1; break;
+        }
+        tf->eax = (uint32)klog_dump(out, max);
+        break;
+    }
+    case SYS_ps: {
+        /* Cap `max` to NPROC for the same reason as SYS_klog_dump. */
+        struct ps_entry *out = (struct ps_entry *)A0(tf);
+        int max = (int)A1(tf);
+        if (max <= 0 || max > NPROC || !useraddr_ok((uint32)out) ||
+            !useraddr_ok((uint32)out + max * sizeof(*out) - 1)) {
+            tf->eax = (uint32)-1; break;
+        }
+        tf->eax = (uint32)proc_ps(out, max);
+        break;
+    }
     case SYS_chmod: {
         const char *path = (const char *)A0(tf);
         uint16      mode = (uint16)A1(tf);
+        if (!useraddr_ok((uint32)path)) { tf->eax = (uint32)-1; break; }
+        char rresolved[256];
+        if (resolve_remote_relative(path, rresolved, sizeof(rresolved)))
+            path = rresolved;
+        if (hostfs_is_remote_path(path)) {
+            tf->eax = (uint32)-1; break;        /* /host is read-only */
+        }
         begin_op();
         struct inode *ip = namei(path);
         if (!ip) { end_op(); tf->eax = (uint32)-1; break; }
@@ -946,6 +1321,7 @@ void syscall(struct trapframe *tf)
          * flat 64,000-byte buffer to the CPU: the user can do
          *   ((unsigned char *)fb)[y * 320 + x] = colour;
          * for per-pixel writes, or memset for solid fills. */
+        if (!proc_has_console()) { tf->eax = (uint32)-1; break; }
         if (curproc->fb_mapped) {
             tf->eax = 0xA0000000u;
             break;
@@ -1031,6 +1407,19 @@ fbmap_done:
         if (x + w > VGA_MODE13_WIDTH)    w = VGA_MODE13_WIDTH  - x;
         if (y + h > VGA_MODE13_HEIGHT)   h = VGA_MODE13_HEIGHT - y;
         if (w <= 0 || h <= 0) { tf->eax = 0; break; }
+
+        /* The blit reads src[row * 320 + col] for row in [y, y+h),
+           col in [x, x+w). Bound the entire region against the user's
+           allocation so a malicious caller can't trick the kernel into
+           DMAing kernel memory into the framebuffer (which is itself
+           user-readable via the fbmap). */
+        uint32 first = src_va + (uint32)(y * VGA_MODE13_WIDTH + x);
+        uint32 last  = src_va + (uint32)((y + h - 1) * VGA_MODE13_WIDTH
+                                         + x + w - 1);
+        if (last < first || !useraddr_ok(first) || !useraddr_ok(last)) {
+            tf->eax = (uint32)-1;
+            break;
+        }
 
         static uint32 last_vblank;
         const uint32 period_us = 14286;     /* ~1/70 s, Mode 13h */

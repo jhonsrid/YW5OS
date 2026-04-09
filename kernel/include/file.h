@@ -12,6 +12,7 @@ struct stat;
 #define FD_DEVICE   2
 #define FD_PIPE     3
 #define FD_SOCKET   4
+#define FD_REMOTE   5    /* /host mount, served by tools/hostfs.py */
 
 #define NFILE   200     /* System-wide open file limit */
 #define NOFILE  32      /* Per-process open file limit */

@@ -18,6 +18,29 @@
 #include "sb16.h"
 #include "ne2000.h"
 #include "net.h"
+#include "klog.h"
+#include "file.h"
+
+typedef __builtin_va_list __va_list;
+#define __va_start(ap, last) __builtin_va_start(ap, last)
+#define __va_end(ap)         __builtin_va_end(ap)
+
+/* Format `fmt` into a kernel buffer and write it to the failing
+ * process's stderr (fd 2), if any. Used so a remote shell over
+ * telnet sees the fault message at the controlling terminal
+ * instead of only on the local VGA console. */
+static void user_stderr_print(const char *fmt, ...)
+{
+    if (!curproc || !curproc->ofile[2])
+        return;
+    char buf[160];
+    __va_list ap;
+    __va_start(ap, fmt);
+    int n = vsnprintf_k(buf, sizeof(buf), fmt, ap);
+    __va_end(ap);
+    if (n > 0)
+        filewrite(curproc->ofile[2], buf, n);
+}
 
 extern void syscall(struct trapframe *tf);
 
@@ -110,10 +133,29 @@ void trap(struct trapframe *tf)
 
     /* CPU exception. If we were in user mode, terminate the offending
        process and never return — exit() reschedules. Only kernel-mode
-       faults are fatal to the whole system. */
+       faults are fatal to the whole system.
+       Diagnostics go three places:
+         - klog (so dmesg/dmesg trap shows the history)
+         - the failing process's stderr (so a remote-shell user sees
+           it where they ran the command, not on the local VGA)
+         - nowhere on the kernel console any more — telnet sessions
+           shouldn't have to glance at the VGA window to debug their
+           own program crashes. */
     if (curproc && (tf->cs & 3) == 3) {
-        printf("pid %d: %s err=0x%x eip=0x%x — killed\n",
-               curproc->pid, exc_name(tf->trapno), tf->err, tf->eip);
+        uint32 cr2 = (tf->trapno == T_PGFLT) ? rcr2() : 0;
+
+        klog("trap", "pid %d (%s): %s err=0x%x eip=0x%x cr2=0x%x — killed",
+             curproc->pid, curproc->name, exc_name(tf->trapno),
+             tf->err, tf->eip, cr2);
+
+        if (tf->trapno == T_PGFLT)
+            user_stderr_print("%s: page fault at 0x%x, eip=0x%x — killed\n",
+                              curproc->name, cr2, tf->eip);
+        else
+            user_stderr_print("%s: %s (err=0x%x) eip=0x%x — killed\n",
+                              curproc->name, exc_name(tf->trapno),
+                              tf->err, tf->eip);
+
         exit(-1);
     }
 

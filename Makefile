@@ -25,14 +25,14 @@ LDFLAGS = -m elf_i386 -nostdlib --no-pie -z notext
 KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
         $(K)/initcode_embed.o \
         $(K)/kernel.o \
-        $(K)/uart.o $(K)/printf.o $(K)/string.o \
+        $(K)/uart.o $(K)/printf.o $(K)/klog.o $(K)/string.o \
         $(K)/gdt.o $(K)/idt.o $(K)/pic.o $(K)/timer.o $(K)/trap.o \
         $(K)/vm.o $(K)/kalloc.o $(K)/proc.o $(K)/syscall.o \
         $(K)/console.o $(K)/kbd.o $(K)/vga_text.o $(K)/vga_mode13.o \
         $(K)/spinlock.o $(K)/bio.o $(K)/log.o $(K)/fs.o $(K)/ide.o \
         $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/opl3.o \
         $(K)/ne2000.o $(K)/eth.o $(K)/arp.o $(K)/ip.o $(K)/icmp.o \
-        $(K)/tcp.o $(K)/udp.o $(K)/dhcp.o
+        $(K)/tcp.o $(K)/udp.o $(K)/dhcp.o $(K)/hostfs.o
 
 # Same object list but compiled into kernel-disk/ with FS_LBA_OFFSET=2048.
 # Used to build kernel-disk.elf, the variant that goes inside disk.img.
@@ -47,11 +47,13 @@ USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
 USER_COMMON = user/entry.o user/usys.o user/ulib.o user/stdio.o user/setjmp.o
 
 USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
+              user/_cp user/_mv user/_cc \
               user/_mkdir user/_rm user/_wc user/_pwd user/_sleep \
               user/_chmod user/_more user/_date user/_clear \
               user/_memtest user/_runtests \
-              user/_beep user/_play user/_opltest user/_vgmplay \
-              user/_stress user/_echod user/_tcpc user/_ping \
+              user/_beep user/_play user/_vgmplay \
+              user/_stress user/_echod user/_tcpc user/_ping user/_telnetd \
+              user/_ps user/_dmesg user/_charset \
               user/_gfxtest user/_bounce \
               user/_shutdown \
               user/_tcc

@@ -69,6 +69,8 @@ static struct proc *allocproc(void)
     p->pending_sig = 0;
     p->in_signal   = 0;
     p->fb_mapped   = 0;
+    p->name[0]     = 0;
+    p->cwd_remote[0] = 0;
     for (int s = 0; s < NSIG; s++)
         p->sig_handlers[s] = SIG_DFL;
     for (int f = 0; f < NOFILE; f++)
@@ -128,6 +130,7 @@ void userinit(void)
     p->tf->eip     = 0;
 
     p->cwd = namei("/");
+    memmove(p->name, "initcode", sizeof("initcode"));
 
     p->state = RUNNABLE;
     printf("userinit: pid %d, initcode: %u bytes\n", p->pid, sz);
@@ -196,10 +199,19 @@ int growproc(int n)
 {
     uint32 sz = curproc->sz;
     if (n > 0) {
+        /* Reject growth that would wrap or push the user mapping
+           into kernel space. KERNBASE is the first kernel VA, and
+           the user mapping starts at USER_BASE; the user-relative
+           cap is therefore (KERNBASE - USER_BASE). */
+        if ((uint32)n > KERNBASE - USER_BASE - sz)
+            return -1;
         sz = uvmalloc(curproc->pgdir, sz, sz + n);
         if (sz == 0)
             return -1;
     } else if (n < 0) {
+        /* Don't underflow when shrinking past 0. */
+        if ((uint32)(-n) > sz)
+            return -1;
         sz = uvmdealloc(curproc->pgdir, sz, sz + n);
     }
     curproc->sz = sz;
@@ -228,6 +240,29 @@ void wakeup(void *chan)
     }
     /* Note: we don't sti here — caller might still be in a critical
        section. The next iret or yield will restore IF. */
+}
+
+/* Fill `out` with up to `max` snapshots of the process table, one
+ * per non-UNUSED slot. Returns the number written. Called by sys_ps;
+ * locking is the same convention as the rest of the proc table:
+ * we briefly disable IRQs to keep the snapshot self-consistent. */
+int proc_ps(struct ps_entry *out, int max)
+{
+    int n = 0;
+    cli();
+    for (int i = 0; i < NPROC && n < max; i++) {
+        struct proc *p = &proctable[i];
+        if (p->state == UNUSED)
+            continue;
+        out[n].pid   = p->pid;
+        out[n].ppid  = p->parent ? p->parent->pid : 0;
+        out[n].state = (int)p->state;
+        out[n].sz    = p->sz;
+        memmove(out[n].name, p->name, sizeof(out[n].name));
+        n++;
+    }
+    sti();
+    return n;
 }
 
 void exit(int status)
@@ -299,6 +334,8 @@ int fork(void)
     np->cwd = idup(curproc->cwd);
 
     np->parent = curproc;
+    memmove(np->name, curproc->name, sizeof(np->name));
+    memmove(np->cwd_remote, curproc->cwd_remote, sizeof(np->cwd_remote));
     /* Child does NOT inherit Mode X ownership — only one proc can
        hold the card at a time. The hardware is shared, so if both
        parent and child thought they owned it, whichever exited
@@ -423,10 +460,25 @@ void check_signals(void)
          *   - Handler should call sigreturn() when done. If it returns
          *     normally it'll fault at address 0.
          */
+        /* useresp is fully attacker-controlled (a user can write esp
+           in ring 3 and trigger a signal), so we have to bounds-check
+           the two slots we're about to write before treating them as
+           kernel-mode pointers — otherwise this is a kernel-write
+           primitive into anything mapped in the user pgdir. The two
+           writes touch [usp-8, usp), which must lie wholly inside
+           the user's allocated VA range. */
+        uint32 usp = curproc->tf->useresp;
+        if (usp < 8 || usp >= KERNBASE ||
+            usp > USER_BASE + curproc->sz) {
+            /* Bad stack — kill the process the same way an unhandled
+               default signal would, so a misbehaving user just dies
+               instead of corrupting the kernel. */
+            exit(128 + sig);
+        }
+
         curproc->saved_tf = *curproc->tf;
         curproc->in_signal = 1;
 
-        uint32 usp = curproc->tf->useresp;
         usp -= 4; *(uint32 *)usp = (uint32)sig;   /* arg */
         usp -= 4; *(uint32 *)usp = 0;             /* fake return addr */
         curproc->tf->useresp = usp;

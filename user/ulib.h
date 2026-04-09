@@ -37,7 +37,7 @@ typedef unsigned int   uint32;
 #define T_FILE  2
 #define T_DEVICE 3
 
-#define DIRSIZ  30
+#define DIRSIZ  127     /* must match kernel/include/fs.h */
 
 #define NULL ((void *)0)
 
@@ -76,6 +76,7 @@ int   getpid(void);
 int   fstat(int fd, struct stat *st);
 int   unlink(const char *path);
 int   link(const char *oldpath, const char *newpath);
+int   rename(const char *oldpath, const char *newpath);
 int   kill(int pid, int sig);
 int   chmod(const char *path, int mode);
 int   dup2(int oldfd, int newfd);
@@ -100,6 +101,34 @@ int   listen(int fd);
 int   accept(int fd);
 int   connect(int fd, unsigned int dst_ip, int port);
 int   ping(unsigned int dst_ip, int seq);  /* RTT µs, or -1 on timeout */
+
+/* Process snapshot. Layout must match kernel struct ps_entry. */
+#define PS_UNUSED   0
+#define PS_EMBRYO   1
+#define PS_RUNNABLE 2
+#define PS_RUNNING  3
+#define PS_SLEEPING 4
+#define PS_ZOMBIE   5
+struct ps_entry {
+    int    pid;
+    int    ppid;
+    int    state;
+    uint32 sz;
+    char   name[16];
+};
+int   ps(struct ps_entry *out, int max);  /* returns count, -1 on error */
+
+/* Kernel ring-buffer log. Layout must match kernel struct klog_entry. */
+#define KLOG_TAG_MAX  16
+#define KLOG_MSG_MAX  112
+struct klog_entry {
+    uint32 epoch;
+    uint32 seq;
+    char   tag[KLOG_TAG_MAX];
+    char   msg[KLOG_MSG_MAX];
+};
+void  rlog(const char *system, const char *message);
+int   klog_dump(struct klog_entry *out, int max);
 int   setclock(unsigned int epoch);
 unsigned int gettime(void);
 void  *sbrk(int n);

@@ -12,6 +12,7 @@
 #include "uart.h"
 #include "string.h"
 #include "net.h"
+#include "hostfs.h"
 
 struct devsw devsw[NDEV];
 
@@ -59,6 +60,8 @@ void fileclose(struct file *f)
         pipeclose((struct pipe *)ff.ip, ff.writable);
     else if (ff.type == FD_SOCKET)
         tcp_socket_close((struct tcb *)ff.ip);
+    else if (ff.type == FD_REMOTE)
+        hostfs_close(ff.major);
     else if (ff.type == FD_INODE) {
         begin_op();
         iput(ff.ip);
@@ -74,6 +77,8 @@ int filestat(struct file *f, struct stat *st)
         iunlock(f->ip);
         return 0;
     }
+    if (f->type == FD_REMOTE)
+        return hostfs_stat_rfd(f->major, st);
     return -1;
 }
 
@@ -87,6 +92,9 @@ int fileread(struct file *f, char *addr, int n)
 
     if (f->type == FD_SOCKET)
         return tcp_socket_read((struct tcb *)f->ip, addr, n);
+
+    if (f->type == FD_REMOTE)
+        return hostfs_read(f->major, addr, &f->off, n);
 
     if (f->type == FD_DEVICE) {
         if (f->major < 0 || f->major >= NDEV || !devsw[f->major].read)
@@ -116,6 +124,9 @@ int filewrite(struct file *f, char *addr, int n)
 
     if (f->type == FD_SOCKET)
         return tcp_socket_write((struct tcb *)f->ip, addr, n);
+
+    if (f->type == FD_REMOTE)
+        return hostfs_write(f->major, addr, &f->off, n);
 
     if (f->type == FD_DEVICE) {
         if (f->major < 0 || f->major >= NDEV || !devsw[f->major].write)

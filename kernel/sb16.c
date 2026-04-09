@@ -28,6 +28,7 @@
 #include "vm.h"
 #include "string.h"
 #include "printf.h"
+#include "klog.h"
 #include "pic.h"
 #include "trap.h"
 #include "proc.h"
@@ -192,7 +193,7 @@ static void dsp_stop(void)
 void sb16_init(void)
 {
     if (dsp_reset() < 0) {
-        printf("sb16: not detected at 0x%x\n", SB_BASE);
+        klog("sb16", "not detected at 0x%x", SB_BASE);
         sb_present = 0;
         return;
     }
@@ -202,7 +203,7 @@ void sb16_init(void)
     uint8 min = dsp_read();
 
     if (maj < 4) {
-        printf("sb16: need DSP 4.x, got %d.%d\n", maj, min);
+        klog("sb16", "need DSP 4.x, got %d.%d", maj, min);
         sb_present = 0;
         return;
     }
@@ -242,7 +243,7 @@ void sb16_init(void)
     pic_unmask(SB_IRQ);
     sb_present = 1;
 
-    printf("sb16: Base: 0x%x, DSP: %d.%d, 44100 Hz, 16bit, stereo, dma=%ub@0x%x\n",
+    klog("sb16", "Base: 0x%x, DSP: %d.%d, 44100 Hz, 16bit, stereo, dma=%ub@0x%x",
            SB_BASE, maj, min, DMA_SIZE, V2P(dma_buf));
 }
 

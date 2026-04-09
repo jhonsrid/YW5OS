@@ -3,6 +3,10 @@
  *
  * Supports: %d, %u, %x, %p, %s, %c, %%
  * No width/precision/padding (keep it simple for now).
+ *
+ * The format core (`vformat`) writes to an abstract sink so we can
+ * share it between the console printf and a buffer-backed
+ * vsnprintf_k used by klog().
  */
 
 #include "types.h"
@@ -16,7 +20,7 @@ typedef __builtin_va_list va_list;
 
 extern void vga_text_putc(int c);   /* vga_text.c */
 
-/* Output one character to every kernel console:
+/* One character to every kernel console:
  *   - UART, for host-side capture (when 86Box COM1 is routed)
  *   - VGA text mode at 0xB8000, the kernel's only on-screen output
  * The VGA text buffer is live memory present from BIOS handoff, so
@@ -27,124 +31,118 @@ static void kputc(int c)
     vga_text_putc(c);
 }
 
-static void kputs(const char *s)
+struct fmtsink {
+    void (*putc)(struct fmtsink *, int);
+    char *buf;
+    int   max;
+    int   pos;
+};
+
+static void cons_putc(struct fmtsink *s, int c)
 {
-    for (; *s; s++) {
-        if (*s == '\n')
-            kputc('\r');
-        kputc(*s);
-    }
+    (void)s;
+    if (c == '\n')
+        kputc('\r');
+    kputc(c);
 }
 
-static void print_uint(uint32 val, int base)
+static void buf_putc(struct fmtsink *s, int c)
 {
-    char buf[12];  /* max 10 digits for uint32 + sign + null */
+    if (s->pos < s->max - 1)
+        s->buf[s->pos++] = (char)c;
+}
+
+static void sink_puts(struct fmtsink *s, const char *str)
+{
+    if (!str) str = "(null)";
+    for (; *str; str++)
+        s->putc(s, *str);
+}
+
+static void sink_uint(struct fmtsink *s, uint32 val, int base)
+{
+    char buf[12];
     int i = 0;
-
-    if (val == 0) {
-        kputc('0');
-        return;
-    }
-
+    if (val == 0) { s->putc(s, '0'); return; }
     while (val > 0) {
         uint32 d = val % base;
         buf[i++] = d < 10 ? '0' + d : 'a' + (d - 10);
         val /= base;
     }
-
     while (--i >= 0)
-        kputc(buf[i]);
+        s->putc(s, buf[i]);
 }
 
-static void print_int(int32 val)
+static void sink_int(struct fmtsink *s, int32 val)
 {
     if (val < 0) {
-        kputc('-');
-        /* Handle INT_MIN carefully */
-        print_uint((uint32)(-(val + 1)) + 1, 10);
+        s->putc(s, '-');
+        sink_uint(s, (uint32)(-(val + 1)) + 1, 10);
     } else {
-        print_uint((uint32)val, 10);
+        sink_uint(s, (uint32)val, 10);
+    }
+}
+
+static void vformat(struct fmtsink *s, const char *fmt, va_list ap)
+{
+    for (; *fmt; fmt++) {
+        if (*fmt != '%') {
+            s->putc(s, *fmt);
+            continue;
+        }
+        fmt++;
+        switch (*fmt) {
+        case 'd': sink_int(s, va_arg(ap, int32)); break;
+        case 'u': sink_uint(s, va_arg(ap, uint32), 10); break;
+        case 'x': sink_uint(s, va_arg(ap, uint32), 16); break;
+        case 'p':
+            sink_puts(s, "0x");
+            sink_uint(s, va_arg(ap, uint32), 16);
+            break;
+        case 's': sink_puts(s, va_arg(ap, const char *)); break;
+        case 'c': s->putc(s, (char)va_arg(ap, int)); break;
+        case '%': s->putc(s, '%'); break;
+        case '\0': return;
+        default:
+            s->putc(s, '%');
+            s->putc(s, *fmt);
+            break;
+        }
     }
 }
 
 void printf(const char *fmt, ...)
 {
+    struct fmtsink s = { cons_putc, 0, 0, 0 };
     va_list ap;
     va_start(ap, fmt);
-
-    for (; *fmt; fmt++) {
-        if (*fmt != '%') {
-            if (*fmt == '\n')
-                kputc('\r');
-            kputc(*fmt);
-            continue;
-        }
-
-        fmt++;
-        switch (*fmt) {
-        case 'd':
-            print_int(va_arg(ap, int32));
-            break;
-        case 'u':
-            print_uint(va_arg(ap, uint32), 10);
-            break;
-        case 'x':
-            print_uint(va_arg(ap, uint32), 16);
-            break;
-        case 'p':
-            kputs("0x");
-            print_uint(va_arg(ap, uint32), 16);
-            break;
-        case 's': {
-            const char *s = va_arg(ap, const char *);
-            kputs(s ? s : "(null)");
-            break;
-        }
-        case 'c':
-            kputc((char)va_arg(ap, int));
-            break;
-        case '%':
-            kputc('%');
-            break;
-        case '\0':
-            goto done;
-        default:
-            kputc('%');
-            kputc(*fmt);
-            break;
-        }
-    }
-done:
+    vformat(&s, fmt, ap);
     va_end(ap);
+}
+
+/* Format into a NUL-terminated buffer (used by klog). Returns the
+ * number of bytes written, not counting the terminator. */
+int vsnprintf_k(char *out, int max, const char *fmt, va_list ap)
+{
+    if (max <= 0)
+        return 0;
+    struct fmtsink s = { buf_putc, out, max, 0 };
+    vformat(&s, fmt, ap);
+    out[s.pos] = 0;
+    return s.pos;
 }
 
 void panic(const char *fmt, ...)
 {
-    kputs("PANIC: ");
+    struct fmtsink s = { cons_putc, 0, 0, 0 };
+    sink_puts(&s, "PANIC: ");
 
     va_list ap;
     va_start(ap, fmt);
-
-    /* Reuse printf logic — just print the message */
-    for (; *fmt; fmt++) {
-        if (*fmt != '%') {
-            if (*fmt == '\n')
-                kputc('\r');
-            kputc(*fmt);
-            continue;
-        }
-        fmt++;
-        switch (*fmt) {
-        case 'd': print_int(va_arg(ap, int32)); break;
-        case 'u': print_uint(va_arg(ap, uint32), 10); break;
-        case 'x': print_uint(va_arg(ap, uint32), 16); break;
-        case 's': { const char *s = va_arg(ap, const char *); kputs(s ? s : "(null)"); break; }
-        default: kputc('%'); kputc(*fmt); break;
-        }
-    }
-
+    vformat(&s, fmt, ap);
     va_end(ap);
-    kputs("\n");
+
+    sink_puts(&s, "\n");
 
     for (;;)
         ;
