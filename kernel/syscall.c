@@ -25,10 +25,12 @@
 #include "fbinfo.h"
 #include "vga_mode13.h"
 #include "opl3.h"
+#include "net.h"
 
 extern int  console_readraw(void);
 extern int  console_readraw_nb(void);
 extern void console_set_fg(int pid);
+extern int  audioflush(void);
 
 #define A0(tf) ((tf)->ebx)
 #define A1(tf) ((tf)->ecx)
@@ -844,6 +846,85 @@ void syscall(struct trapframe *tf)
         console_set_fg((int)A0(tf));
         tf->eax = 0;
         break;
+    case SYS_audioflush:
+        tf->eax = (uint32)audioflush();
+        break;
+    case SYS_socket: {
+        /* socket() — allocate a TCB-backed file descriptor. We
+         * ignore the BSD AF/type/proto args for now since the only
+         * supported socket type is TCP/IPv4. */
+        struct tcb *t = tcp_socket_open();
+        if (!t) { tf->eax = (uint32)-1; break; }
+        struct file *f = filealloc();
+        if (!f) { tcp_socket_close(t); tf->eax = (uint32)-1; break; }
+        f->type     = FD_SOCKET;
+        f->readable = 1;
+        f->writable = 1;
+        f->ip       = (struct inode *)t;     /* reuse the slot */
+        int fd = fdalloc(f);
+        if (fd < 0) { fileclose(f); tf->eax = (uint32)-1; break; }
+        tf->eax = (uint32)fd;
+        break;
+    }
+    case SYS_bind: {
+        int fd = (int)A0(tf);
+        int port = (int)A1(tf);
+        if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0 ||
+            curproc->ofile[fd]->type != FD_SOCKET) {
+            tf->eax = (uint32)-1; break;
+        }
+        tf->eax = (uint32)tcp_socket_bind(
+            (struct tcb *)curproc->ofile[fd]->ip, (uint16)port);
+        break;
+    }
+    case SYS_listen: {
+        int fd = (int)A0(tf);
+        if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0 ||
+            curproc->ofile[fd]->type != FD_SOCKET) {
+            tf->eax = (uint32)-1; break;
+        }
+        tf->eax = (uint32)tcp_socket_listen(
+            (struct tcb *)curproc->ofile[fd]->ip);
+        break;
+    }
+    case SYS_accept: {
+        int fd = (int)A0(tf);
+        if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0 ||
+            curproc->ofile[fd]->type != FD_SOCKET) {
+            tf->eax = (uint32)-1; break;
+        }
+        struct tcb *c = tcp_socket_accept(
+            (struct tcb *)curproc->ofile[fd]->ip);
+        if (!c) { tf->eax = (uint32)-1; break; }
+        struct file *nf = filealloc();
+        if (!nf) { tcp_socket_close(c); tf->eax = (uint32)-1; break; }
+        nf->type     = FD_SOCKET;
+        nf->readable = 1;
+        nf->writable = 1;
+        nf->ip       = (struct inode *)c;
+        int newfd = fdalloc(nf);
+        if (newfd < 0) { fileclose(nf); tf->eax = (uint32)-1; break; }
+        tf->eax = (uint32)newfd;
+        break;
+    }
+    case SYS_connect: {
+        int fd = (int)A0(tf);
+        uint32 ip = A1(tf);
+        int port = (int)A2(tf);
+        if (fd < 0 || fd >= NOFILE || curproc->ofile[fd] == 0 ||
+            curproc->ofile[fd]->type != FD_SOCKET) {
+            tf->eax = (uint32)-1; break;
+        }
+        tf->eax = (uint32)tcp_socket_connect(
+            (struct tcb *)curproc->ofile[fd]->ip, ip, (uint16)port);
+        break;
+    }
+    case SYS_ping: {
+        uint32 ip = A0(tf);
+        int seq = (int)A1(tf);
+        tf->eax = (uint32)kping(ip, seq);
+        break;
+    }
     case SYS_chmod: {
         const char *path = (const char *)A0(tf);
         uint16      mode = (uint16)A1(tf);

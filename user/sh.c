@@ -535,6 +535,13 @@ runcmd(char *line, int bg)
         }
         int pid = jobs_tbl[idx].pid;
         printf("%s\n", jobs_tbl[idx].cmd);
+        /* Claim the resumed job as the terminal's foreground process
+           so Ctrl-C reaches it. Without this, console_fg_pid is still
+           whatever it was before (typically the shell), and a signal
+           from the keyboard would go to the shell rather than the
+           job we just brought forward. The shell will reclaim
+           foreground itself on its next readraw. */
+        setfgpid(pid);
         /* Block until the foregrounded job exits, then drop it from
            the table. waitpid loops on wait2 internally so it'll skip
            past any *other* zombies that show up first. */

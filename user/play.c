@@ -107,7 +107,9 @@ static void status_line(unsigned int total_sec)
     printf("\r  %s / %s  [%s]   ", el, to, paused ? "paused " : "playing");
 }
 
-/* Seek to byte offset within the data block, clipped to [0, data_size]. */
+/* Seek to byte offset within the data block, clipped to [0, data_size].
+ * Always drains the audio ring so the user doesn't hear ~370 ms of
+ * pre-seek samples bleed out before the new position kicks in. */
 static void seek_to(unsigned int new_pos)
 {
     if (new_pos > data_size) new_pos = data_size;
@@ -116,6 +118,7 @@ static void seek_to(unsigned int new_pos)
     data_pos = new_pos;
     lseek(wav_fd, (int)(data_start + new_pos), SEEK_SET);
     rs_reset();
+    audioflush();
 }
 
 /* Drain any pending control keys. Called once per audio chunk. */
@@ -127,6 +130,10 @@ static void poll_keys(void)
         switch (c) {
         case ' ':
             paused = !paused;
+            /* On entering pause, flush so the audio cuts off
+               immediately instead of trailing the ring buffer. */
+            if (paused)
+                audioflush();
             break;
         case 'f': case 'F': {
             unsigned int delta = byte_rate * 10;

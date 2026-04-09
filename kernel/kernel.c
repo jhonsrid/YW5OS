@@ -40,6 +40,8 @@ extern void binit(void);
 extern void fileinit(void);
 extern void sb16_init(void);
 extern void audioinit(void);
+extern int  ne2000_init(void);
+extern void net_init(void);
 extern void vga_text_clear(void);
 extern void vga_text_disable_hw_cursor(void);
 
@@ -143,6 +145,9 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
 
     sb16_init();
     audioinit();
+
+    if (ne2000_init() == 0)
+        net_init();
 
     fsinit(0);
     initlog(0, &sb);

@@ -9,3 +9,7 @@ void sb16_intr(void);
 int  audiowrite(int user, char *src, int n);
 int  audioread(int user, char *dst, int n);
 void audioinit(void);
+
+/* Drop everything in flight: stop the DSP, empty the ring, zero the
+ * DMA buffer. Used by play.c on pause/seek. */
+int  audioflush(void);

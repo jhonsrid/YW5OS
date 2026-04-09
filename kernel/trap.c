@@ -16,6 +16,8 @@
 #include "console.h"
 #include "uart.h"
 #include "sb16.h"
+#include "ne2000.h"
+#include "net.h"
 
 extern void syscall(struct trapframe *tf);
 
@@ -59,6 +61,14 @@ void trap(struct trapframe *tf)
         switch (irq) {
         case IRQ_TIMER:
             timer_irq();
+            /* Run TCP retransmit checks at ~10 Hz. */
+            {
+                static int tcp_tick_div;
+                if (++tcp_tick_div >= 10) {
+                    tcp_tick_div = 0;
+                    tcp_tick();
+                }
+            }
             break;
         case IRQ_KBD:
             kbd_intr();
@@ -68,6 +78,9 @@ void trap(struct trapframe *tf)
             break;
         case 5:                       /* Sound Blaster 16 */
             sb16_intr();
+            break;
+        case 9:                       /* NE2000 (QEMU ne2k_isa default) */
+            ne2000_intr();
             break;
         default:
             /* Unhandled IRQ — just ack and ignore for now. */

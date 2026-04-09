@@ -11,6 +11,7 @@
 #include "printf.h"
 #include "uart.h"
 #include "string.h"
+#include "net.h"
 
 struct devsw devsw[NDEV];
 
@@ -56,6 +57,8 @@ void fileclose(struct file *f)
 
     if (ff.type == FD_PIPE)
         pipeclose((struct pipe *)ff.ip, ff.writable);
+    else if (ff.type == FD_SOCKET)
+        tcp_socket_close((struct tcb *)ff.ip);
     else if (ff.type == FD_INODE) {
         begin_op();
         iput(ff.ip);
@@ -82,6 +85,9 @@ int fileread(struct file *f, char *addr, int n)
     if (f->type == FD_PIPE)
         return piperead((struct pipe *)f->ip, addr, n);
 
+    if (f->type == FD_SOCKET)
+        return tcp_socket_read((struct tcb *)f->ip, addr, n);
+
     if (f->type == FD_DEVICE) {
         if (f->major < 0 || f->major >= NDEV || !devsw[f->major].read)
             return -1;
@@ -107,6 +113,9 @@ int filewrite(struct file *f, char *addr, int n)
 
     if (f->type == FD_PIPE)
         return pipewrite((struct pipe *)f->ip, addr, n);
+
+    if (f->type == FD_SOCKET)
+        return tcp_socket_write((struct tcb *)f->ip, addr, n);
 
     if (f->type == FD_DEVICE) {
         if (f->major < 0 || f->major >= NDEV || !devsw[f->major].write)

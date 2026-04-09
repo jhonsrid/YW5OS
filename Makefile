@@ -30,7 +30,9 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
         $(K)/vm.o $(K)/kalloc.o $(K)/proc.o $(K)/syscall.o \
         $(K)/console.o $(K)/kbd.o $(K)/vga_text.o $(K)/vga_mode13.o \
         $(K)/spinlock.o $(K)/bio.o $(K)/log.o $(K)/fs.o $(K)/ide.o \
-        $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/opl3.o
+        $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/opl3.o \
+        $(K)/ne2000.o $(K)/eth.o $(K)/arp.o $(K)/ip.o $(K)/icmp.o \
+        $(K)/tcp.o $(K)/udp.o $(K)/dhcp.o
 
 # Same object list but compiled into kernel-disk/ with FS_LBA_OFFSET=2048.
 # Used to build kernel-disk.elf, the variant that goes inside disk.img.
@@ -49,7 +51,7 @@ USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
               user/_chmod user/_more user/_date user/_clear \
               user/_memtest user/_runtests \
               user/_beep user/_play user/_opltest user/_vgmplay \
-              user/_stress \
+              user/_stress user/_echod user/_tcpc user/_ping \
               user/_gfxtest user/_bounce \
               user/_shutdown \
               user/_tcc
@@ -228,7 +230,9 @@ disk.img: $(BOOT)/boot1.bin $(BOOT)/boot2.bin kernel-disk.elf fs.img
 QEMU   = qemu-system-i386
 QFLAGS = -machine pc -vga std -serial stdio -no-reboot \
          -drive file=fs.img,format=raw,if=ide,index=0,media=disk \
-         -device sb16,audiodev=snd -audiodev coreaudio,id=snd
+         -device sb16,audiodev=snd -audiodev coreaudio,id=snd \
+         -netdev user,id=net0,hostfwd=tcp::2323-10.0.2.15:23 \
+         -device ne2k_isa,iobase=0x300,irq=9,netdev=net0
 
 # Multiboot path: -kernel loads the ELF directly, fs.img is the disk.
 run: kernel.elf fs.img
@@ -240,7 +244,9 @@ debug: kernel.elf fs.img
 # Disk-image path: BIOS boots boot1 from disk.img, no -kernel.
 QFLAGS_DISK = -machine pc -vga std -serial stdio -no-reboot \
               -drive file=disk.img,format=raw,if=ide,index=0,media=disk \
-              -device sb16,audiodev=snd -audiodev coreaudio,id=snd
+              -device sb16,audiodev=snd -audiodev coreaudio,id=snd \
+              -netdev user,id=net0,hostfwd=tcp::2323-10.0.2.15:23 \
+              -device ne2k_isa,iobase=0x300,irq=9,netdev=net0
 
 run-disk: disk.img
 	$(QEMU) $(QFLAGS_DISK)

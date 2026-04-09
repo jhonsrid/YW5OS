@@ -11,6 +11,7 @@ struct stat;
 #define FD_INODE    1
 #define FD_DEVICE   2
 #define FD_PIPE     3
+#define FD_SOCKET   4
 
 #define NFILE   200     /* System-wide open file limit */
 #define NOFILE  32      /* Per-process open file limit */

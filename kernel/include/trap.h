@@ -120,5 +120,12 @@ struct trapframe {
 #define SYS_waitnh   44
 #define SYS_readraw_nb 45
 #define SYS_setfgpid  46
+#define SYS_audioflush 47
+#define SYS_socket    48
+#define SYS_bind      49
+#define SYS_listen    50
+#define SYS_accept    51
+#define SYS_connect   52
+#define SYS_ping      53
 
 void trap(struct trapframe *tf);

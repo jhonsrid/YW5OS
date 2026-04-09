@@ -82,6 +82,24 @@ int   dup2(int oldfd, int newfd);
 int   readraw(void);
 int   readraw_nb(void);  /* non-blocking: -1 if no input, else byte */
 int   setfgpid(int pid); /* claim PID as foreground for terminal signals */
+int   audioflush(void);  /* drop everything in flight on /dev/audio */
+
+/* ---- TCP socket API (BSD-ish) ---- *
+ *
+ * Single-TCB kernel: only one socket() call can succeed at a time.
+ * The fd returned by socket() is what bind/listen/accept all use,
+ * and the same fd is then read/written for the connection. accept
+ * blocks until a client connects; close() ends the connection.
+ *
+ * After a peer-initiated close, read() returns 0 (EOF) and the fd
+ * can be re-listened by calling listen()+accept() again.
+ */
+int   socket(void);
+int   bind(int fd, int port);
+int   listen(int fd);
+int   accept(int fd);
+int   connect(int fd, unsigned int dst_ip, int port);
+int   ping(unsigned int dst_ip, int seq);  /* RTT µs, or -1 on timeout */
 int   setclock(unsigned int epoch);
 unsigned int gettime(void);
 void  *sbrk(int n);

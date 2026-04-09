@@ -185,6 +185,53 @@ char *strtok(char *str, const char *delim)
     return tok;
 }
 
+/* ---- signals ---- *
+ *
+ * The kernel pushes (signum, 0=fake-return) onto the user stack
+ * when delivering a signal and sets EIP to the handler. The
+ * handler is required to call sigreturn() before it returns —
+ * otherwise its `ret` pops the fake address 0 and the process
+ * page-faults at eip=0.
+ *
+ * To spare every program from having to call sigreturn() by hand,
+ * libc maintains its own table of user-supplied handlers and
+ * always installs the same trampoline (sig_trampoline) with the
+ * kernel. The trampoline calls the user's handler, then calls
+ * sigreturn() — which restores the saved trapframe and resumes
+ * exactly where the signal interrupted.
+ */
+
+extern sighandler_t _kernel_signal(int sig, sighandler_t handler);
+
+static sighandler_t user_handlers[NSIG];
+
+static void sig_trampoline(int sig)
+{
+    if (sig >= 0 && sig < NSIG && user_handlers[sig] != NULL)
+        user_handlers[sig](sig);
+    sigreturn();
+}
+
+sighandler_t signal(int sig, sighandler_t handler)
+{
+    if (sig < 0 || sig >= NSIG)
+        return SIG_DFL;
+    sighandler_t old = user_handlers[sig];
+    user_handlers[sig] = handler;
+
+    /* SIG_DFL and SIG_IGN are handled entirely in the kernel — no
+       trampoline needed for those. For real handlers, install our
+       trampoline so the kernel calls back into libc, which calls
+       the user's function and then sigreturn()s cleanly. */
+    sighandler_t to_install;
+    if (handler == SIG_DFL || handler == SIG_IGN)
+        to_install = handler;
+    else
+        to_install = sig_trampoline;
+    _kernel_signal(sig, to_install);
+    return old;
+}
+
 /* ---- misc ---- */
 
 void sleep(int seconds)

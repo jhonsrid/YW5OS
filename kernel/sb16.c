@@ -2,13 +2,20 @@
  * sb16.c - Sound Blaster 16 driver (ISA, port 0x220, IRQ5, DMA channel 5)
  *
  * Output path:
- *   user write -> appends to a kernel ring buffer (sleeps if full)
+ *   user write -> if the DSP isn't currently playing, starts auto-init
+ *                 DMA via the dsp_start helper (refills both halves of
+ *                 the DMA buffer, programs the 8237, issues 0xB6).
+ *              -> appends new samples to a kernel ring buffer (sleeps
+ *                 if full)
  *   IRQ5       -> copies the next DMA_HALF bytes from the ring into the
- *                 just-played half of the DMA double-buffer, padding with
- *                 silence on underrun
+ *                 just-played half of the DMA double-buffer. If the ring
+ *                 is empty for several refills in a row (underrun) the
+ *                 DSP is stopped (0xD9 = exit auto-init) so the chip
+ *                 stops cycling silence and the host CPU can drop to
+ *                 idle. The next audiowrite restarts it.
  *
- * Configuration: 44.1 kHz, 16-bit signed, stereo. Matches what the existing
- * /dev/audio user programs (beep, play) write.
+ * Configuration: 44.1 kHz, 16-bit signed, stereo. Matches what the
+ * existing /dev/audio user programs (beep, play, vgmplay) write.
  *
  * The DMA buffer lives in kernel .bss; V2P() of a kernel symbol is well
  * below 16 MiB on our layout, satisfying the ISA-DMA 24-bit constraint.
@@ -52,8 +59,12 @@ static char    ring[RING_SIZE];
 static volatile uint32 ring_head;   /* writer index */
 static volatile uint32 ring_tail;   /* reader (IRQ) index */
 
-static int      sb_present;
+static int          sb_present;
 static volatile int playing_half;   /* 0 or 1, currently playing half */
+static volatile int sb_playing;     /* 1 = DSP is currently auto-init'ing the
+                                       DMA buffer, 0 = stopped/idle */
+static volatile int silent_runs;    /* consecutive underrun refills in IRQ */
+#define UNDERRUN_LIMIT 4            /* halves of silence before we stop */
 
 static void io_wait(void)
 {
@@ -130,6 +141,52 @@ static void dma16_program(uint32 pa, uint32 nbytes)
     outb(0xD4, 0x01);                 /* unmask channel 5 */
 }
 
+/* ---- DSP start/stop -------------------------------------------- *
+ *
+ * dsp_start: pre-fill both halves of the DMA buffer (from the ring or
+ * with silence), program the 8237 over the whole buffer, then issue
+ * the SB16 0xB6 auto-init 16-bit output command. Idempotent — second
+ * call while already playing is a no-op.
+ *
+ * dsp_stop: issue 0xD9 (exit auto-init at end of current block).
+ * The chip plays out the current half then stops; one final IRQ may
+ * fire as that half completes, but the IRQ handler checks sb_playing
+ * and won't try to refill or restart.
+ */
+
+static void refill_half(int half);  /* fwd */
+
+static void dsp_start(void)
+{
+    if (sb_playing)
+        return;
+    refill_half(0);
+    refill_half(1);
+    playing_half = 0;
+    silent_runs  = 0;
+
+    dma16_program(V2P(dma_buf), DMA_SIZE);
+
+    /* 0xB6: 16-bit, output, auto-init, FIFO on
+     * mode: 0x10 (signed) | 0x20 (stereo) = 0x30
+     * length passed in 16-bit words minus 1 */
+    dsp_write(0xB6);
+    dsp_write(0x30);
+    uint32 block_words = DMA_HALF / 2;
+    dsp_write( (block_words - 1)        & 0xFF);
+    dsp_write(((block_words - 1) >> 8)  & 0xFF);
+
+    sb_playing = 1;
+}
+
+static void dsp_stop(void)
+{
+    if (!sb_playing)
+        return;
+    sb_playing = 0;
+    dsp_write(0xD9);    /* exit auto-init 16-bit DMA */
+}
+
 /* ---- Driver init ---- */
 
 void sb16_init(void)
@@ -173,29 +230,14 @@ void sb16_init(void)
     dsp_write((44100 >> 8) & 0xFF);
     dsp_write( 44100       & 0xFF);
 
-    /* Pre-fill the buffer with silence so the first wrap doesn't pop. */
+    /* Buffer + ring start empty. Playback does NOT start here —
+       the chip stays idle until something writes to /dev/audio,
+       so the host CPU can drop to hlt instead of cycling silence
+       through QEMU's emulated DMA + coreaudio thread. */
     memset(dma_buf, 0, DMA_SIZE);
-
-    /* Program ISA DMA over the entire double buffer (auto-init wraps it). */
-    dma16_program(V2P(dma_buf), DMA_SIZE);
-
-    /*
-     * Start playback. The DSP block length is HALF the DMA buffer so the
-     * SB16 raises an IRQ at the midpoint and at the end (we get an IRQ
-     * once per played half).
-     *
-     * 0xB6: 16-bit, output, auto-init, FIFO on
-     * mode: 0x10 (signed) | 0x20 (stereo) = 0x30
-     * length passed in 16-bit words minus 1
-     */
-    dsp_write(0xB6);
-    dsp_write(0x30);
-    uint32 block_words = DMA_HALF / 2;
-    dsp_write( (block_words - 1)        & 0xFF);
-    dsp_write(((block_words - 1) >> 8)  & 0xFF);
-
     playing_half = 0;
-    ring_head = ring_tail = 0;
+    sb_playing   = 0;
+    ring_head    = ring_tail = 0;
 
     pic_unmask(SB_IRQ);
     sb_present = 1;
@@ -252,12 +294,31 @@ void sb16_intr(void)
     if (status & 0x02) {
         (void)inb(SB_INT_ACK_16);
 
+        if (!sb_playing) {
+            /* Stale IRQ from a 0xD9 exit-auto-init that's draining
+               the current half. Don't refill or restart. */
+            wakeup((void *)&ring_head);
+            return;
+        }
+
         /* The half that just finished is `playing_half`. The SB16 has
            wrapped to the other half. Refill the just-finished half. */
         int just_finished = playing_half;
         playing_half ^= 1;
 
+        int empty = (ring_head == ring_tail);
         refill_half(just_finished);
+
+        /* Underrun tracking: if the ring was empty when we got here
+           we just wrote silence. After a few of those in a row, stop
+           the DSP so the chip stops cycling silence and the host can
+           idle. The next audiowrite will restart it. */
+        if (empty) {
+            if (++silent_runs >= UNDERRUN_LIMIT)
+                dsp_stop();
+        } else {
+            silent_runs = 0;
+        }
 
         /* Wake any writer waiting for ring space. */
         wakeup((void *)&ring_head);
@@ -275,8 +336,18 @@ int audiowrite(int user, char *src, int n)
     int written = 0;
     while (written < n) {
         cli();
+        /* Lazy start: if the DSP isn't running (initial state, or
+           paused after an underrun, or just flushed), kick it off
+           with the freshly-arriving samples. dsp_start refills both
+           halves of the DMA buffer from the ring before issuing the
+           DSP command, so we get sub-93ms latency from "first byte
+           written" to "first audible sample". */
+        if (!sb_playing)
+            dsp_start();
+
         while ((ring_head - ring_tail) >= RING_SIZE) {
             if (curproc && curproc->killed) {
+                sti();
                 return -1;
             }
             sleep((void *)&ring_head);
@@ -305,6 +376,24 @@ int audiowrite(int user, char *src, int n)
 int audioread(int user, char *dst, int n)
 {
     (void)user; (void)dst; (void)n;
+    return 0;
+}
+
+/* audioflush: drop everything in flight on /dev/audio.
+ * Stops the DSP, empties the ring buffer, and zeroes the DMA buffer.
+ * The next audiowrite restarts the DSP from the new samples. Used by
+ * the play command on pause/seek so the user doesn't hear ~370 ms of
+ * pre-flush audio bleed out of the ring. */
+int audioflush(void)
+{
+    if (!sb_present)
+        return -1;
+    cli();
+    dsp_stop();
+    ring_head = ring_tail = 0;
+    memset(dma_buf, 0, DMA_SIZE);
+    silent_runs = 0;
+    sti();
     return 0;
 }
 
