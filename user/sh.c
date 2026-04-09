@@ -659,6 +659,12 @@ runcmd(char *line, int bg)
             int id = jobs_add(pid, line);
             printf("[%d] %d\n", id, pid);
         } else {
+            /* Make the child the terminal's foreground process so
+               Ctrl-C goes there, not to us. Programs like bounce
+               that never read the console wouldn't otherwise be
+               reachable from the keyboard at all. The shell will
+               reclaim foreground on its next readraw call. */
+            setfgpid(pid);
             wait2(&last_status);
         }
     } else {

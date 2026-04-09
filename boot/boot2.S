@@ -43,6 +43,50 @@ _start:
     movw    %ax, %ss
     movw    $0x7C00, %sp
 
+    /* Query the BIOS for memory size while we still have real mode.
+     *
+     *   int 0x12        → AX = conventional memory size in KiB
+     *                     (the 0..640 KiB low region)
+     *   int 0x15 AX=E801→ AX = extended memory in 1 KiB units up to
+     *                          16 MiB
+     *                     BX = extended memory in 64 KiB units above
+     *                          16 MiB
+     *                     (some old BIOSes return in CX/DX instead;
+     *                      prefer AX/BX if non-zero else fall back)
+     *
+     * Total extended KiB = AX + BX*64. We stash both numbers in
+     * boot2 .data so bootmain.c can copy them into the boot_info
+     * struct after we've switched to protected mode. */
+    sti                              /* int instructions need IF */
+    int     $0x12
+    movzwl  %ax, %eax
+    movl    %eax, (bios_mem_lower)
+
+    movw    $0xE801, %ax
+    xorw    %bx, %bx
+    xorw    %cx, %cx
+    xorw    %dx, %dx
+    int     $0x15
+    jc      no_e801
+    /* If AX/BX are zero, fall back to CX/DX (BIOS quirk). */
+    testw   %ax, %ax
+    jnz     have_e801
+    testw   %bx, %bx
+    jnz     have_e801
+    movw    %cx, %ax
+    movw    %dx, %bx
+have_e801:
+    movzwl  %ax, %eax                /* KiB below 16 MiB */
+    movzwl  %bx, %ebx                /* 64 KiB units above 16 MiB */
+    shll    $6, %ebx                 /* * 64 → KiB */
+    addl    %ebx, %eax
+    movl    %eax, (bios_mem_upper)
+    jmp     mem_done
+no_e801:
+    movl    $0, (bios_mem_upper)
+mem_done:
+    cli
+
     /* Enable A20 via the fast-A20 port. Modern hardware (and 86Box's
        PIIX) implements port 0x92 bit 1 as the A20 gate. */
     inb     $0x92, %al
@@ -104,7 +148,13 @@ gdtdesc:
 /* ---------- boot2 .data ---------- */
 .data
 .globl boot_drive
+.globl bios_mem_lower
+.globl bios_mem_upper
 
 .p2align 2
 boot_drive:
     .long   0                       /* BIOS drive number from DL */
+bios_mem_lower:
+    .long   0                       /* int 0x12: KiB of conv mem  */
+bios_mem_upper:
+    .long   0                       /* int 0x15: KiB above 1 MiB  */

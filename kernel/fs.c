@@ -39,8 +39,9 @@ void fsinit(int dev)
     if (sb.magic != FSMAGIC)
         panic("fsinit: invalid filesystem (bad magic %x)", sb.magic);
 
-    printf("fsinit: size=%u nblocks=%u ninodes=%u nlog=%u\n",
-           sb.size, sb.nblocks, sb.ninodes, sb.nlog);
+    printf("fsinit: %u MiB (%u blocks @ %u B), nblocks=%u ninodes=%u nlog=%u\n",
+           (sb.size * BSIZE) / (1024u * 1024u),
+           sb.size, BSIZE, sb.nblocks, sb.ninodes, sb.nlog);
 }
 
 /* ---- Bitmap allocation ---- */

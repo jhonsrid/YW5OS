@@ -80,6 +80,8 @@ int   kill(int pid, int sig);
 int   chmod(const char *path, int mode);
 int   dup2(int oldfd, int newfd);
 int   readraw(void);
+int   readraw_nb(void);  /* non-blocking: -1 if no input, else byte */
+int   setfgpid(int pid); /* claim PID as foreground for terminal signals */
 int   setclock(unsigned int epoch);
 unsigned int gettime(void);
 void  *sbrk(int n);

@@ -1,25 +1,24 @@
 # yw5os
 
-yw5os is a simple operating system targeting a generic 32-bit x86 PC under `qemu-system-i386 -machine pc` (and 86Box for real-hardware-style emulation).
+Have you ever wondered what life would have been like if PCs in the 90s ran a very cutdown UNIX-like OS inspired by XV6, but still kept their graphics and sound? Well YW5OS is exactly that, an OS written from scratch (by claude code) that is inspired by XV6, runs on i386 (QEMU or 86Box for instance) in 8MB memory, and supports VGA and Soundblaster 16.
 
 # Features (i386 branch)
 
-- Multiboot1 boot, higher-half kernel at `0xC0000000`, 4 KiB pages with 4 MiB PSE for the kernel map
 - Preemptive multitasking with round-robin scheduler
 - Unix process model: fork, exec, wait, exit, kill, sleep/wakeup, signals
 - ELF32 binary loader with multi-segment support
-- Persistent filesystem on an ATA PIO disk (xv6-style log/inodes/dirs, 128 MB image, 4 KiB blocks, rwx permissions, survives reboot)
+- Persistent filesystem on an ATA PIO disk (xv6-style log/inodes/dirs, 128 MB image, 4 KiB blocks, rwx permissions)
 - Pipes and I/O redirection (`|`, `>`, `>>`, `<`)
 - PS/2 keyboard (i8042 IRQ1) and 16550 UART (COM1, IRQ4) input — interactive over `make run`
-- Sound Blaster 16 audio (ISA, IRQ5, 16-bit DMA channel 5, auto-init double buffering, 44.1 kHz 16-bit stereo via `/dev/audio`)
-- 640×480×32 framebuffer via Bochs Graphics Adapter (`-vga std`), hardware page flipping using virtual-height + Y-offset
+- Sound Blaster 16 digital audio (ISA, IRQ5, 16-bit DMA channel 5, auto-init double buffering, 44.1 kHz 16-bit stereo via `/dev/audio`)
+- Sound Blaster 16 Yamaha YMF262 (OPL3) driver — `opl3(reg, val)` syscall, plays both OPL2 and OPL3 VGM files via vgmplay
+- VGA Mode 13h graphics: kernel runs in text mode 3 by default; user programs map the 320×200×8 (3-3-2 RGB palette) framebuffer via `fbmap()` and switch the card to Mode 13h on demand. Atomic vsync-locked dirty-rect blits via `fbpresent()` for tear-free animation.
 - Device nodes: `/dev/console`, `/dev/null`, `/dev/zero`, `/dev/audio`
 - Real-time clock: build timestamp in `/etc/epoch`, `date` command, `time()`/`localtime()` support
 - Interactive console with line editing (IRQ-driven UART input, Ctrl-C/Ctrl-U/Ctrl-D)
-- User-space graphics via framebuffer mmap with hardware page flipping for smooth animation
 - Signal handling: `signal()`, `kill()`, Ctrl-C sends SIGINT, custom handlers with `sigreturn()`
-- Shell with command execution, pipes, redirection, `cd`, `export`, `env`, command history (Up/Down arrows)
-- User programs: echo, cat, ls, mkdir, rm, wc, pwd, sleep, beep, play, gfxtest, bounce, memtest, runtests, **tcc**
+- Shell with command execution, pipes, redirection, command history (Up/Down arrows), background jobs (`&`), and builtins: `cd`, `export`, `env`, `jobs`, `fg`, `bg`, `kill`
+- User programs: echo, cat, ls, mkdir, rm, wc, pwd, sleep, beep, play, vgmplay, opltest, gfxtest, bounce, stress, memtest, runtests, **tcc**
 - Self-hosting C compiler (TCC 0.9.27 cross-compiled to i386)
 - Automated tests (`make test` or `runtests` from inside the OS — 126 tests)
 
@@ -60,10 +59,13 @@ brew install lld llvm@21 qemu
 No cross-gcc required.
 
 ## QEMU
-
+Note: No audio! (For testing only, - 86BOX is a much better PC experience). 
 ```bash
 brew install qemu
 ```
+
+## 86BOX
+Much better PC experience than QEMU (and sound works). Install from website: https://86box.net/ 
 
 # Building and Running
 
@@ -76,21 +78,28 @@ make clean    # Remove all build artifacts (preserves user/_tcc)
 
 `make run` boots the kernel under `qemu-system-i386 -machine pc`, with:
 - An IDE disk hosting `fs.img`
-- A 640×480×32 std-VGA display window for `gfxtest`/`bounce`
-- An SB16 sound card for `beep`/`play`, routed to host speakers via CoreAudio
+- A standard VGA card (`-vga std`) — kernel runs in text mode 3, graphics programs (`gfxtest`/`bounce`) switch to Mode 13h on demand
+- An SB16 sound card for `beep`/`play`/`vgmplay`, routed to host speakers via CoreAudio
 - COM1 muxed to your stdio terminal — the OS prompt comes up there
 
 PS/2 keyboard input goes to the QEMU window; UART input goes to the controlling terminal. Both feed into the same kernel console queue.
 
+NOTE: You have to provide your own 'demo.wav' and 'demo.vgm' files (or remove file copy from mkfs.c)
+
 # Framebuffer Graphics
 
-User programs can map the framebuffer into their address space for direct pixel drawing:
+The kernel sits in VGA text mode 3 (80×25 colour text at `0xB8000`) by default. User programs that want pixel graphics call `fbmap()` to switch the card to Mode 13h (320×200×8, linear at `0xA0000`) and get the framebuffer mapped into their address space:
 
 ```bash
-$ gfxtest    # Draws color bars, shapes, and lines on the display
+$ gfxtest    # Color bars, rects, circles, lines — static test pattern
+$ bounce     # Spinning antialiased red/white checkerboard ball
 ```
 
-The `fbmap()` syscall maps the 640x480x32bpp framebuffer at a user virtual address. `fbinfo()` returns resolution, pitch, and size. See `user/gfxtest.c` for an example.
+The 256-colour palette is set up at `fbmap` time as a 3-3-2 RGB cube (3 bits R, 3 bits G, 2 bits B), so user code can pack a colour with `((r & 0xE0) | ((g & 0xE0) >> 3) | ((b & 0xC0) >> 6))` and write it directly to the framebuffer. `fbinfo()` returns resolution, pitch, and size.
+
+For tear-free animation, `fbpresent(src, x, y, w, h)` is an atomic syscall that waits for the next CRTC vretrace edge and blits a dirty rectangle from a user back-buffer to the LFB with interrupts off, so the timer can't preempt it mid-blit. See `user/bounce.c` for an example using a 60 fps frame pacer + dirty bbox.
+
+`fbmap` is single-owner — the first process to call it owns the card; `proc_release_fb` drops it back to text mode 3 on exit so the kernel console reappears. Mode 13h has only 64 KiB of VRAM (chain-4 linear), so there's no hardware page flipping; the back-buffer + dirty-rect present model substitutes for it.
 
 # Sound
 
@@ -113,6 +122,8 @@ close(fd);
 ```
 
 The kernel driver feeds an 8 KiB DMA double-buffer from a 64 KiB ring buffer; the SB16 raises IRQ5 at each half-buffer boundary and the handler refills the just-played half. See `user/beep.c` for tone generation and `user/play.c` for WAV file playback.
+
+OPL2/OPL3 is also supported via normal ports.
 
 # Shell Commands
 
@@ -252,8 +263,8 @@ The kernel is loaded by QEMU's Multiboot1 loader at physical 0x00100000, then im
 | Console in | i8042 PS/2 (IRQ1) + 16550 UART COM1 (IRQ4) |
 | Console out | 16550 UART COM1 (polled) |
 | Disk | ATA PIO primary master |
-| Audio | Sound Blaster 16 (DSP 4.x) on ISA, 16-bit DMA ch5, IRQ5 |
-| Video | Bochs Graphics Adapter via IO 0x1CE/0x1CF, LFB located via PCI BAR0 of std-VGA (vendor 0x1234 device 0x1111), 640×480×32 with virtual height 960 for hw page flipping |
+| Audio | Sound Blaster 16 (DSP 4.x) on ISA, 16-bit DMA ch5, IRQ5; OPL3 (YMF262) FM synth via I/O ports 0x388/0x389 (bank 0) and 0x38A/0x38B (bank 1) |
+| Video | Standard VGA: text mode 3 (80×25 text at `0xB8000`) for the kernel console, switched to Mode 13h (320×200×8 chain-4 linear at `0xA0000`) on `fbmap` for graphics. Snapshots/restores BIOS text state across the mode switch. Software cursor (hardware blink disabled). |
 | FS | xv6-style log + bitmap + inodes + dirs, 4 KiB blocks, 1024 inodes |
 
 ```

@@ -1,15 +1,27 @@
 /*
- * vgmplay.c - VGM file player for OPL3 (YMF262).
+ * vgmplay.c - VGM file player for OPL2 (YM3812) and OPL3 (YMF262).
  *
  * VGM is a register-level log format used by chiptune archives like
  * vgmrips.net. Each command is either a chip register write or a
  * "wait N samples" instruction at a fixed 44100 Hz reference rate.
  *
- * We only handle OPL3 commands (0x5E / 0x5F) — other chip writes
- * are skipped according to the published opcode argument widths so
- * mixed-chip files at least don't desync. The kernel exposes one
- * syscall, opl3(reg, val); bit 8 of reg selects the second register
- * bank. See user/opltest.c and kernel/opl3.c for the low-level driver.
+ * Supported commands:
+ *   0x5A aa dd  - YM3812 (OPL2) register write
+ *   0x5E aa dd  - YMF262 (OPL3) port-0 register write
+ *   0x5F aa dd  - YMF262 (OPL3) port-1 register write (second bank)
+ * Other chip writes are skipped according to the published opcode
+ * argument widths so mixed-chip files don't desync.
+ *
+ * Both OPL2 and OPL3 share the same physical chip on the SB16 (the
+ * YMF262 is OPL2-compatible). The "NEW" bit in bank-1 reg 0x05
+ * gates OPL3-specific behaviour: when 1 the chip is 18-channel
+ * stereo, when 0 it acts exactly like an OPL2 (9 channels, mono,
+ * no per-channel L/R bits in 0xC0+ch). The kernel's opl3 driver
+ * lazily inits with NEW=1, so for an OPL2 file we explicitly clear
+ * NEW after the lazy init runs — otherwise the OPL2 file's writes
+ * to 0xC0+ch wouldn't have the L/R stereo bits set and the channels
+ * would be silent. We auto-detect from the YM3812 vs YMF262 clock
+ * fields in the VGM header.
  *
  * Timing: we track an absolute deadline in microseconds (anchored
  * to uptime_us at start), advance it by the wait amount of each
@@ -142,12 +154,26 @@ int main(int argc, char **argv)
                                 ? 0x34 + data_off_rel
                                 : 0x40;
 
+    unsigned int ym3812_clk =
+        hdr[0x50] | (hdr[0x51]<<8) | (hdr[0x52]<<16) | (hdr[0x53]<<24);
     unsigned int ymf262_clk =
         hdr[0x5C] | (hdr[0x5D]<<8) | (hdr[0x5E]<<16) | (hdr[0x5F]<<24);
 
-    printf("vgmplay: %s — VGM %x.%02x, OPL3 clk=%u, data @ 0x%x\n",
+    const char *chip = "(none)";
+    if      (ymf262_clk) chip = "OPL3";
+    else if (ym3812_clk) chip = "OPL2";
+
+    printf("vgmplay: %s — VGM %x.%02x, %s clk=%u, data @ 0x%x\n",
            argv[1], (version >> 8) & 0xFF, version & 0xFF,
-           ymf262_clk, data_abs);
+           chip, ymf262_clk ? ymf262_clk : ym3812_clk, data_abs);
+
+    /* For OPL2 files, drop the chip out of OPL3 mode by clearing
+       the NEW bit (bank 1 reg 0x05). The first opl3() call will
+       lazily run the kernel init which sets NEW=1; the explicit
+       clear here puts us back into OPL2-compat mode so per-channel
+       writes to 0xC0+ch don't need the OPL3 L/R stereo bits. */
+    if (ym3812_clk && !ymf262_clk)
+        opl3(0x105, 0x00);
 
     /* Reposition the buffered reader at the start of the data block. */
     lseek(fd, (int)data_abs, SEEK_SET);
@@ -165,6 +191,13 @@ int main(int argc, char **argv)
         unsigned int wait_samples = 0;
 
         switch (cmd) {
+        case 0x5A: {                            /* OPL2 (YM3812) write */
+            int reg = rd_byte();
+            int val = rd_byte();
+            if (reg < 0 || val < 0) { done = 1; break; }
+            opl3(reg, val);                     /* same physical port */
+            break;
+        }
         case 0x5E: {                            /* OPL3 port 0 write */
             int reg = rd_byte();
             int val = rd_byte();

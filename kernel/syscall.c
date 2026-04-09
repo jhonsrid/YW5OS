@@ -26,7 +26,9 @@
 #include "vga_mode13.h"
 #include "opl3.h"
 
-extern int console_readraw(void);
+extern int  console_readraw(void);
+extern int  console_readraw_nb(void);
+extern void console_set_fg(int pid);
 
 #define A0(tf) ((tf)->ebx)
 #define A1(tf) ((tf)->ecx)
@@ -834,6 +836,13 @@ void syscall(struct trapframe *tf)
     }
     case SYS_readraw:
         tf->eax = (uint32)console_readraw();
+        break;
+    case SYS_readraw_nb:
+        tf->eax = (uint32)console_readraw_nb();
+        break;
+    case SYS_setfgpid:
+        console_set_fg((int)A0(tf));
+        tf->eax = 0;
         break;
     case SYS_chmod: {
         const char *path = (const char *)A0(tf);

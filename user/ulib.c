@@ -273,11 +273,18 @@ static void fmt_uint(struct fmtstate *st, unsigned int val, int base)
 
 
 
-static void fmtpad(struct fmtstate *st, const char *s, int width, int left)
+static void fmtpad(struct fmtstate *st, const char *s, int width, int left, char pad)
 {
     int len = strlen(s);
+    /* For numeric zero-padding of a negative number, the '-' must
+       come *before* the zeros, not be padded. */
+    if (pad == '0' && s[0] == '-') {
+        fmtputc(st, '-');
+        s++;
+        len--;
+    }
     if (!left)
-        for (int i = len; i < width; i++) fmtputc(st, ' ');
+        for (int i = len; i < width; i++) fmtputc(st, pad);
     fmtputs(st, s);
     if (left)
         for (int i = len; i < width; i++) fmtputc(st, ' ');
@@ -292,10 +299,12 @@ static int vformat(struct fmtstate *st, const char *fmt, va_list ap)
         }
         fmt++;
 
-        /* Parse flags and width: %-Ns or %Nd etc. */
+        /* Parse flags and width: %-Ns, %Nd, %0Nd etc. */
         int left_align = 0;
         int width = 0;
+        char pad = ' ';
         if (*fmt == '-') { left_align = 1; fmt++; }
+        if (*fmt == '0') { pad = '0'; fmt++; }
         while (*fmt >= '0' && *fmt <= '9')
             width = width * 10 + (*fmt++ - '0');
 
@@ -312,7 +321,7 @@ static int vformat(struct fmtstate *st, const char *fmt, va_list ap)
             else { char r[12]; int ri=0; while(uv){r[ri++]='0'+uv%10;uv/=10;} while(--ri>=0)tmp[ti++]=r[ri]; }
             tmp[ti] = 0;
             if (neg) { char t2[16]; t2[0]='-'; strcpy(t2+1,tmp); strcpy(tmp,t2); }
-            fmtpad(st, tmp, width, left_align);
+            fmtpad(st, tmp, width, left_align, pad);
             break;
         }
         case 'u': fmt_uint(st, va_arg(ap, unsigned int), 10); break;
@@ -324,7 +333,7 @@ static int vformat(struct fmtstate *st, const char *fmt, va_list ap)
         case 's': {
             const char *s = va_arg(ap, const char *);
             if (!s) s = "(null)";
-            fmtpad(st, s, width, left_align);
+            fmtpad(st, s, width, left_align, ' ');
             break;
         }
         case 'c': fmtputc(st, (char)va_arg(ap, int)); break;

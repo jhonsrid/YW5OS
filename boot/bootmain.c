@@ -170,14 +170,19 @@ void bootmain(void)
     }
 
     /* Build the boot_info struct the kernel will read. boot2.S
-       stashed the BIOS drive number in its own .data; we copy it
-       across along with our magic. The card is left in BIOS text
-       mode 3 — no framebuffer fields to populate. */
+       stashed the BIOS drive number and the int 0x12 / int 0x15
+       memory size results in its own .data while we still had real
+       mode; copy them all across along with our magic. The card is
+       left in BIOS text mode 3 — no framebuffer fields to populate. */
     extern volatile uint32 boot_drive;
+    extern volatile uint32 bios_mem_lower;
+    extern volatile uint32 bios_mem_upper;
     struct boot_info *bi = (struct boot_info *)BOOTINFO_PA;
     bm_memset(bi, 0, sizeof(*bi));
-    bi->magic      = BOOTINFO_MAGIC;
-    bi->boot_drive = boot_drive;
+    bi->magic        = BOOTINFO_MAGIC;
+    bi->boot_drive   = boot_drive;
+    bi->mem_lower_kb = bios_mem_lower;
+    bi->mem_upper_kb = bios_mem_upper;
 
     /* Hand off to the kernel ELF entry point. boot.S in the kernel
        expects (eax, ebx) = (mb_magic, mb_info), and just stashes them

@@ -7,4 +7,6 @@ mkfs
 tcc/
 tcc_build/
 .DS_Store
+demo.vgm
+demo.wav
 

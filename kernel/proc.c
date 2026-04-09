@@ -130,7 +130,7 @@ void userinit(void)
     p->cwd = namei("/");
 
     p->state = RUNNABLE;
-    printf("userinit: pid %d, %u bytes of initcode\n", p->pid, sz);
+    printf("userinit: pid %d, initcode: %u bytes\n", p->pid, sz);
 }
 
 void scheduler(void)

@@ -28,7 +28,22 @@ static struct {
     int    rawmode;
 } cons;
 
-extern void vga_text_putc(int c);   /* kernel/vga_text.c */
+/* PID of the foreground process for routing terminal signals. The
+ * kernel's stand-in for POSIX process groups: this is whoever Ctrl-C
+ * should signal. Set automatically by the console reader entry points
+ * (so any process that does a console read becomes the foreground)
+ * AND explicitly via the setfgpid syscall (so the shell can claim a
+ * child as foreground for programs like bounce that never read the
+ * console). The shell reclaims foreground itself on its next read. */
+static int console_fg_pid;
+
+void console_set_fg(int pid)
+{
+    console_fg_pid = pid;
+}
+
+extern void vga_text_putc(int c);              /* kernel/vga_text.c */
+extern void vga_text_write(const char *s, int n);
 
 static void consputc(int c)
 {
@@ -46,8 +61,17 @@ static void consputc(int c)
 int consolewrite(int user, char *src, int n)
 {
     (void)user;
-    for (int i = 0; i < n; i++)
-        consputc((unsigned char)src[i]);
+    /* UART is per-byte (with \r before \n) — terminal handles its
+     * own redraw, no flicker concern there. VGA goes via the batch
+     * write so the software cursor only erases/redraws once per
+     * console write instead of once per character. */
+    for (int i = 0; i < n; i++) {
+        char c = src[i];
+        if (c == '\n')
+            uart_putc('\r');
+        uart_putc(c);
+    }
+    vga_text_write(src, n);
     return n;
 }
 
@@ -55,6 +79,8 @@ int consoleread(int user, char *dst, int n)
 {
     (void)user;
     cons.rawmode = 0;
+    if (curproc)
+        console_fg_pid = curproc->pid;
     int target = n;
 
     while (n > 0) {
@@ -85,11 +111,37 @@ int consoleread(int user, char *dst, int n)
 int console_readraw(void)
 {
     cons.rawmode = 1;
+    if (curproc)
+        console_fg_pid = curproc->pid;
+    /* Bail out on a pending signal before consuming any input —
+       sendsig flips the proc back to RUNNABLE but doesn't wake the
+       channel, so without this the loop would re-sleep and then
+       consume the very next byte that arrives, effectively eating
+       a character on Ctrl-C immediately followed by typing. */
     while (cons.r == cons.e) {
-        if (curproc && curproc->killed)
+        if (curproc && (curproc->killed || curproc->pending_sig))
             return -1;
         sleep(&cons.r);
     }
+    if (curproc && (curproc->killed || curproc->pending_sig))
+        return -1;
+    int c = cons.buf[cons.r % INPUT_BUF];
+    cons.r++;
+    if (cons.w < cons.r)
+        cons.w = cons.r;
+    return c;
+}
+
+/* Non-blocking variant: returns -1 if no input is available right now,
+ * otherwise consumes and returns one byte. Sets rawmode like the
+ * blocking variant so subsequent reads stay raw. */
+int console_readraw_nb(void)
+{
+    cons.rawmode = 1;
+    if (curproc)
+        console_fg_pid = curproc->pid;
+    if (cons.r == cons.e)
+        return -1;
     int c = cons.buf[cons.r % INPUT_BUF];
     cons.r++;
     if (cons.w < cons.r)
@@ -101,8 +153,12 @@ void console_intr(int c)
 {
     if (cons.rawmode) {
         if (c == C('C')) {
-            if (curproc && curproc->pid > 1)
-                sendsig(curproc->pid, SIGINT);
+            /* Route to whoever last called into the console reader,
+               not to whatever's running on the CPU at IRQ time —
+               the foreground process is almost always asleep in
+               console_readraw, not curproc. */
+            if (console_fg_pid > 1)
+                sendsig(console_fg_pid, SIGINT);
             return;
         }
         if (c != 0 && cons.e - cons.r < INPUT_BUF) {
@@ -117,8 +173,8 @@ void console_intr(int c)
         consputc('^');
         consputc('C');
         consputc('\n');
-        if (curproc && curproc->pid > 1)
-            sendsig(curproc->pid, SIGINT);
+        if (console_fg_pid > 1)
+            sendsig(console_fg_pid, SIGINT);
         break;
     case C('U'):
         while (cons.e != cons.w &&

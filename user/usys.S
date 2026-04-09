@@ -65,6 +65,8 @@ SYSCALL5(opl3,      41)
 SYSCALL5(usleep,    42)
 SYSCALL5(fbpresent, 43)
 SYSCALL5(waitnh,    44)
+SYSCALL5(readraw_nb, 45)
+SYSCALL5(setfgpid,  46)
 SYSCALL5(signal,   29)
 SYSCALL5(sigreturn,30)
 

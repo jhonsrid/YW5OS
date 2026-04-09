@@ -484,6 +484,7 @@ int main(int argc, char *argv[])
     printf("mkfs: creating /media\n");
     uint32 mediadir = mkfs_mkdir(rootino, "media");
     mkfs_addfile(mediadir, "demo.vgm", "demo.vgm");
+    mkfs_addfile(mediadir, "demo.wav", "demo.wav");
 
     /* Write bitmap */
     balloc(freeblock);

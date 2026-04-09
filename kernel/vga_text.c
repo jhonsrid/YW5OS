@@ -107,20 +107,15 @@ void vga_text_disable_hw_cursor(void)
     outb(0x3D5, 0x20);    /* bit 5 = cursor disable */
 }
 
-void vga_text_putc(int c)
+/* Internal: write one character without touching the software cursor.
+ * Handles \f via clear (which redraws the cursor itself, so callers
+ * must bail out cleanly afterwards). All other characters mutate the
+ * buffer/position only. The caller is responsible for bracketing
+ * runs of these calls with cursor_erase / cursor_draw so the cursor
+ * doesn't flicker across each character. */
+static void putc_raw(int c)
 {
     volatile uint16 *buf = VGA_TEXT_KVA;
-
-    if (c == '\f') {
-        /* Form feed: clear and home. vga_text_clear handles the
-           cursor itself, so no erase/redraw bracket needed. */
-        vga_text_clear();
-        return;
-    }
-
-    /* Lift the software cursor before mutating the buffer or moving
-       the position; we'll redraw at the end. */
-    cursor_erase();
 
     if (c == '\r') {
         cur_col = 0;
@@ -143,6 +138,38 @@ void vga_text_putc(int c)
 
     if (cur_row >= VGA_ROWS)
         vga_scroll();
+}
 
+void vga_text_putc(int c)
+{
+    if (c == '\f') {
+        /* Form feed: clear and home. vga_text_clear handles the
+           cursor itself, so no erase/redraw bracket needed. */
+        vga_text_clear();
+        return;
+    }
+    cursor_erase();
+    putc_raw(c);
+    cursor_draw();
+}
+
+/* Batch write: erase the cursor once, write the whole run, draw the
+ * cursor once at the end. consolewrite uses this for any multi-byte
+ * console write so the cursor doesn't visibly fly across the line
+ * during a printf. \f inside a batch still works — putc_raw skips it,
+ * so we honour it inline by closing the current batch, doing the
+ * clear, and reopening it. */
+void vga_text_write(const char *s, int n)
+{
+    cursor_erase();
+    for (int i = 0; i < n; i++) {
+        if (s[i] == '\f') {
+            cursor_draw();
+            vga_text_clear();
+            cursor_erase();
+            continue;
+        }
+        putc_raw((unsigned char)s[i]);
+    }
     cursor_draw();
 }

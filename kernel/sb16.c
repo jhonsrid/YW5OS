@@ -143,7 +143,7 @@ void sb16_init(void)
     dsp_write(0xE1);                  /* DSP version */
     uint8 maj = dsp_read();
     uint8 min = dsp_read();
-    printf("sb16: DSP version %d.%d\n", maj, min);
+
     if (maj < 4) {
         printf("sb16: need DSP 4.x, got %d.%d\n", maj, min);
         sb_present = 0;
@@ -200,8 +200,8 @@ void sb16_init(void)
     pic_unmask(SB_IRQ);
     sb_present = 1;
 
-    printf("sb16: 44100 Hz 16-bit stereo, dma=%u B @ pa=0x%x\n",
-           DMA_SIZE, V2P(dma_buf));
+    printf("sb16: Base: 0x%x, DSP: %d.%d, 44100 Hz, 16bit, stereo, dma=%ub@0x%x\n",
+           SB_BASE, maj, min, DMA_SIZE, V2P(dma_buf));
 }
 
 /* ---- IRQ handler ---- */

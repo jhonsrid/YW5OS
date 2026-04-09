@@ -32,7 +32,7 @@ int main(int argc, char **argv)
         }
     }
 
-    printf("yw5os init: starting shell\n");
+    printf("starting shell...\n");
 
     for (;;) {
         int pid = fork();

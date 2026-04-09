@@ -92,7 +92,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     if (mb_magic == BOOTINFO_MAGIC && mb_info) {
         struct boot_info *src = (struct boot_info *)(mb_info + 0xC0000000u);
         g_bootinfo = *src;
-        printf("  loader  = yw5 disk bootloader (drive 0x%x)\n",
+        printf("  loader  = yw5os disk bootloader (drive 0x%x)\n",
                g_bootinfo.boot_drive);
     } else if (mb_magic == MULTIBOOT1_BOOTLOADER_MAGIC && mb_info) {
         struct mb_info_min *mbi = (struct mb_info_min *)(mb_info + 0xC0000000u);
@@ -107,59 +107,49 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     printf("  bootinfo: mem_lower=%u KiB mem_upper=%u KiB\n",
            g_bootinfo.mem_lower_kb, g_bootinfo.mem_upper_kb);
 
-    printf("vm_init...\n");
     vm_init();
 
-    /* Figure out how much physical RAM to hand to kinit. The
-     * disk-image path doesn't probe memory yet (no int 15h E820 in
-     * stage2) so falls back to a conservative 8 MiB cap. The
-     * multiboot path uses the value reported in the multiboot info
-     * struct directly. */
+    /* Figure out how much physical RAM to hand to kinit. Both loader
+     * paths populate mem_upper_kb now: multiboot1 reads it from the
+     * info struct, the disk-image path probes via int 0x15 AX=E801
+     * in boot2.S before switching to protected mode. The 8 MiB
+     * fallback only kicks in for unknown loaders or for BIOSes
+     * where both AX/BX and CX/DX returned zero. */
     uint32 phys_top;
     if (g_bootinfo.mem_upper_kb > 0) {
         phys_top = (1024 + g_bootinfo.mem_upper_kb) * 1024u;
     } else {
         phys_top = 8u * 1024 * 1024;        /* 8 MiB conservative */
     }
-    printf("kinit (phys_top=0x%x)...\n", phys_top);
+
     kinit(phys_top);
 
-    printf("ide_init...\n");
     ide_init();
     binit();
 
-    printf("gdt_init...\n");
     gdt_init();
 
-    printf("idt_init...\n");
     idt_init();
 
-    printf("pic_init...\n");
     pic_init();
 
-    printf("timer_init (1000 Hz)...\n");
     timer_init();
 
-    printf("consoleinit / kbd_init / uart RX irq...\n");
     consoleinit();
     kbd_init();
     uart_intr_enable();
     pic_unmask(4);                       /* IRQ4 = COM1 */
     uart_drain();                        /* swallow anything already buffered */
 
-    printf("sb16_init...\n");
     sb16_init();
     audioinit();
 
-    printf("fsinit...\n");
     fsinit(0);
     initlog(0, &sb);
     fileinit();
 
-    printf("proc_init + userinit...\n");
     proc_init();
     userinit();
 
-    printf("entering scheduler\n");
     scheduler();
 }
