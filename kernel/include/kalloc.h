@@ -21,3 +21,5 @@ void kfree(void *pa);
 
 /* For diagnostics */
 uint32 kmem_free_pages(void);
+uint32 kmem_total_phys(void);
+uint32 kmem_initial_free(void);

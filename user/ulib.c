@@ -378,8 +378,26 @@ static int vformat(struct fmtstate *st, const char *fmt, va_list ap)
             fmtpad(st, tmp, width, left_align, pad);
             break;
         }
-        case 'u': fmt_uint(st, va_arg(ap, unsigned int), 10); break;
-        case 'x': fmt_uint(st, va_arg(ap, unsigned int), 16); break;
+        case 'u': {
+            char tmp[12];
+            unsigned int uv = va_arg(ap, unsigned int);
+            int ti = 0;
+            if (uv == 0) tmp[ti++] = '0';
+            else { char r[12]; int ri=0; while(uv){r[ri++]='0'+uv%10;uv/=10;} while(--ri>=0)tmp[ti++]=r[ri]; }
+            tmp[ti] = 0;
+            fmtpad(st, tmp, width, left_align, pad);
+            break;
+        }
+        case 'x': {
+            char tmp[12];
+            unsigned int uv = va_arg(ap, unsigned int);
+            int ti = 0;
+            if (uv == 0) tmp[ti++] = '0';
+            else { char r[12]; int ri=0; while(uv){unsigned int d=uv%16; r[ri++]=d<10?'0'+d:'a'+d-10; uv/=16;} while(--ri>=0)tmp[ti++]=r[ri]; }
+            tmp[ti] = 0;
+            fmtpad(st, tmp, width, left_align, pad);
+            break;
+        }
         case 'p':
             fmtputs(st, "0x");
             fmt_uint(st, va_arg(ap, unsigned int), 16);

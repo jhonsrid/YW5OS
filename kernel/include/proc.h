@@ -99,6 +99,7 @@ void  sigreturn(void);
 /* Release any Mode X mapping `p` holds, dropping the card back to
  * BIOS text mode 3. Idempotent — safe when fb_mapped is clear. */
 void  proc_release_fb(struct proc *p);
+void  proc_mem_usage(uint32 *out_user, uint32 *out_nkstacks);
 
 /* Snapshot for sys_ps. Layout must match the user-side struct ps_entry
  * in user/ulib.h. */

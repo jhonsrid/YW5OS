@@ -82,6 +82,37 @@ static void bfree(uint32 dev, uint32 b)
     brelse(bp);
 }
 
+/* Walk the bitmap and count how many data blocks are still
+ * available. Used by SYS_statfs / df. */
+uint32 fs_free_blocks(void)
+{
+    uint32 free = 0;
+    for (uint32 b = 0; b < sb.size; b += BPB) {
+        struct buf *bp = bread(0, BBLOCK(b, sb));
+        for (uint32 bi = 0; bi < BPB && b + bi < sb.size; bi++) {
+            uint32 m = 1u << (bi % 8);
+            if ((bp->data[bi / 8] & m) == 0)
+                free++;
+        }
+        brelse(bp);
+    }
+    return free;
+}
+
+/* Walk the inode table and count free (type==0) entries. */
+uint32 fs_free_inodes(void)
+{
+    uint32 free = 0;
+    for (uint32 inum = 1; inum < sb.ninodes; inum++) {
+        struct buf *bp = bread(0, IBLOCK(inum, sb));
+        struct dinode *dip = (struct dinode *)bp->data + inum % IPB;
+        if (dip->type == 0)
+            free++;
+        brelse(bp);
+    }
+    return free;
+}
+
 /* ---- Inode layer ---- */
 
 struct inode *ialloc(uint32 dev, uint16 type)

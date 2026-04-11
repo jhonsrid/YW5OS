@@ -51,7 +51,10 @@ struct dirent {
 #define BPB (BSIZE * 8)
 #define BBLOCK(b, sb) ((b) / BPB + (sb).bmapstart)
 
-#define FSSIZE  32768   /* Total blocks (128 MB at 4096 bytes/block — must be power-of-2 for QEMU SD) */
+#define FSSIZE  10192   /* Total blocks (~40 MiB at 4096 B/block). Sized
+                           to fit in the disk.img partition starting at
+                           sector 2048 on a type-40 drive (CHS 820/6/17,
+                           83640 sectors total). */
 #define NINODES 1024
 
 /* static_assert that dinode is 64 bytes */

@@ -96,6 +96,8 @@ struct tcb {
 
 static struct tcb tcb_pool[NTCB];
 
+uint32 tcp_pool_bytes(void) { return (uint32)sizeof(tcb_pool); }
+
 /* ---- TCB pool ------------------------------------------------- */
 
 static struct tcb *tcb_alloc(void)

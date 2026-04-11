@@ -265,6 +265,24 @@ int proc_ps(struct ps_entry *out, int max)
     return n;
 }
 
+/* Sum the sz fields of all non-UNUSED procs, and count how many
+ * have an allocated kstack. Called by SYS_meminfo. */
+void proc_mem_usage(uint32 *out_user, uint32 *out_nkstacks)
+{
+    uint32 user = 0;
+    uint32 stacks = 0;
+    cli();
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *p = &proctable[i];
+        if (p->state == UNUSED) continue;
+        user += p->sz;
+        if (p->kstack) stacks++;
+    }
+    sti();
+    *out_user = user;
+    *out_nkstacks = stacks;
+}
+
 void exit(int status)
 {
     if (curproc->pid == 1)

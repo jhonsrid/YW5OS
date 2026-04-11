@@ -28,6 +28,7 @@
 #include "net.h"
 #include "klog.h"
 #include "hostfs.h"
+#include "buf.h"
 
 extern int  console_readraw(void);
 extern int  console_readraw_nb(void);
@@ -614,6 +615,14 @@ static int copy_str_from_user(char *dst, int dstmax, uint32 uva)
     if (dstmax <= 0 || !useraddr_ok(uva))
         return -1;
     uint32 user_top = USER_BASE + curproc->sz;
+    /* Reject addresses below USER_BASE: they pass useraddr_ok's
+       loose range check (which can't enforce the lower bound
+       because initcode runs at VA 0) but aren't mapped for any
+       real exec'd process.  Without this, avail would become
+       very large and the loop below would read from unmapped VAs,
+       causing a kernel page fault. */
+    if (uva < USER_BASE || uva >= user_top)
+        return -1;
     int avail = (int)(user_top - uva);
     if (avail > dstmax)
         avail = dstmax;
@@ -1270,27 +1279,112 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_klog_dump: {
-        /* Cap `max` to KLOG_NENTRIES so the bounds-check arithmetic
-           below can't overflow. klog_dump itself never returns more
-           than that anyway, so this only rejects nonsensical asks. */
+        /* The user can pass any max — klog_dump internally caps at
+           KLOG_NENTRIES. Clamp max for the address-range check so
+           the multiply can't overflow. */
         struct klog_entry *out = (struct klog_entry *)A0(tf);
         int max = (int)A1(tf);
-        if (max <= 0 || max > KLOG_NENTRIES || !useraddr_ok((uint32)out) ||
-            !useraddr_ok((uint32)out + max * sizeof(*out) - 1)) {
+        if (max <= 0) { tf->eax = (uint32)-1; break; }
+        int check = max > KLOG_NENTRIES ? KLOG_NENTRIES : max;
+        if (!useraddr_ok((uint32)out) ||
+            !useraddr_ok((uint32)out + check * sizeof(*out) - 1)) {
             tf->eax = (uint32)-1; break;
         }
         tf->eax = (uint32)klog_dump(out, max);
         break;
     }
     case SYS_ps: {
-        /* Cap `max` to NPROC for the same reason as SYS_klog_dump. */
+        /* The user can pass any max they like — proc_ps internally
+           caps at NPROC. We just need the bounds check not to
+           overflow, so clamp max to NPROC for the address test. */
         struct ps_entry *out = (struct ps_entry *)A0(tf);
         int max = (int)A1(tf);
-        if (max <= 0 || max > NPROC || !useraddr_ok((uint32)out) ||
-            !useraddr_ok((uint32)out + max * sizeof(*out) - 1)) {
+        if (max <= 0) { tf->eax = (uint32)-1; break; }
+        int check = max > NPROC ? NPROC : max;
+        if (!useraddr_ok((uint32)out) ||
+            !useraddr_ok((uint32)out + check * sizeof(*out) - 1)) {
             tf->eax = (uint32)-1; break;
         }
         tf->eax = (uint32)proc_ps(out, max);
+        break;
+    }
+    case SYS_meminfo: {
+        /* struct meminfo has 12 uint32 fields. */
+        uint32 *out = (uint32 *)A0(tf);
+        if (!useraddr_ok((uint32)out) ||
+            !useraddr_ok((uint32)out + 12 * sizeof(uint32) - 1)) {
+            tf->eax = (uint32)-1; break;
+        }
+        extern char __end[];
+        extern uint32 tcp_pool_bytes(void);
+        extern uint32 hostfs_pool_bytes(void);
+        extern int    file_count_pipes(void);
+
+        uint32 user_total, nkstacks;
+        proc_mem_usage(&user_total, &nkstacks);
+
+        uint32 total = kmem_total_phys();
+        uint32 free  = kmem_free_pages() * PAGE_SIZE;
+
+        /* Reserved: page 0 (null guard) + VGA/ROM hole. Not kernel,
+           not free, not allocatable — just address space the PC
+           architecture takes away. */
+        uint32 reserved = 0x1000 + (0x100000u - 0xA0000u);  /* 388 KiB */
+
+        /* Kernel image: physical 0x100000..PGROUNDUP(__end). The BSS
+           inside it holds the large static pools; break those out. */
+        uint32 kern_end_phys = (V2P((uint32)__end) + PAGE_SIZE - 1)
+                               & ~(PAGE_SIZE - 1);
+        uint32 kern_image    = kern_end_phys - 0x100000u;
+        uint32 kern_bufcache = NBUF * (uint32)sizeof(struct buf);
+        uint32 kern_tcp      = tcp_pool_bytes();
+        uint32 kern_hostfs   = hostfs_pool_bytes();
+        uint32 kern_pools    = kern_bufcache + kern_tcp + kern_hostfs;
+        uint32 kern_code     = kern_image > kern_pools
+                                 ? kern_image - kern_pools : 0;
+
+        /* Dynamic: pages consumed from the free pool since boot. */
+        uint32 dyn_total = (kmem_initial_free() - kmem_free_pages())
+                           * PAGE_SIZE;
+        uint32 kstacks   = nkstacks * KSTACKSIZE;
+        uint32 pipes     = (uint32)file_count_pipes() * PAGE_SIZE;
+        uint32 dyn_other = dyn_total;
+        if (dyn_other >= user_total + kstacks + pipes)
+            dyn_other -= user_total + kstacks + pipes;
+        else
+            dyn_other = 0;
+
+        out[0]  = total;
+        out[1]  = free;
+        out[2]  = reserved;
+        out[3]  = kern_code;
+        out[4]  = kern_bufcache;
+        out[5]  = kern_tcp;
+        out[6]  = kern_hostfs;
+        out[7]  = 0;       /* kern_other — computed user-side */
+        out[8]  = user_total;
+        out[9]  = kstacks;
+        out[10] = pipes;
+        out[11] = dyn_other;
+        tf->eax = 0;
+        break;
+    }
+    case SYS_statfs: {
+        /* User-space struct statfs is five uint32 fields, in this
+           order: bsize, blocks, bfree, inodes, ifree. We populate
+           via separate stores so we don't depend on the user header
+           layout. */
+        uint32 *out = (uint32 *)A0(tf);
+        if (!useraddr_ok((uint32)out) ||
+            !useraddr_ok((uint32)out + 5 * sizeof(uint32) - 1)) {
+            tf->eax = (uint32)-1; break;
+        }
+        out[0] = BSIZE;
+        out[1] = sb.size;
+        out[2] = fs_free_blocks();
+        out[3] = sb.ninodes;
+        out[4] = fs_free_inodes();
+        tf->eax = 0;
         break;
     }
     case SYS_chmod: {

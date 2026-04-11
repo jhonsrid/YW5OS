@@ -47,7 +47,7 @@ USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
 USER_COMMON = user/entry.o user/usys.o user/ulib.o user/stdio.o user/setjmp.o
 
 USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
-              user/_cp user/_mv user/_cc \
+              user/_cp user/_mv user/_cc user/_df user/_du user/_mem \
               user/_mkdir user/_rm user/_wc user/_pwd user/_sleep \
               user/_chmod user/_more user/_date user/_clear \
               user/_memtest user/_runtests \
@@ -207,22 +207,30 @@ $(BOOT)/boot2.bin: $(BOOT)/boot2.elf
 
 # --- Disk image -------------------------------------------------------
 #
+# Geometry: PC BIOS type 40 — CHS 820/6/17, write precomp -1,
+# landing zone 820. 86Box recognises this as a standard drive type.
+#
+#   Total sectors = 820 × 6 × 17 = 83640 (42,823,680 bytes ≈ 40 MiB)
+#
 # Layout (512-byte sectors):
 #   sector 0           boot1.bin (MBR + signature)
 #   sectors 1..63      boot2.bin (stage 2: real-mode prelude + bootmain)
 #   sectors 64..2047   kernel-disk.elf (raw ELF; bootmain parses it)
-#   sectors 2048..     fs.img (filesystem image, FS_LBA_OFFSET=2048)
-#
-# Total image size = 64 MiB (sparse).
+#   sectors 2048..     fs.img (filesystem, FS_LBA_OFFSET=2048)
+
+DISK_CYL  = 820
+DISK_HEAD = 6
+DISK_SPT  = 17
+DISK_SECTORS = 83640
 
 disk.img: $(BOOT)/boot1.bin $(BOOT)/boot2.bin kernel-disk.elf fs.img
-	@dd if=/dev/zero of=$@ bs=1m count=64 status=none
+	@dd if=/dev/zero of=$@ bs=512 count=$(DISK_SECTORS) status=none
 	dd if=$(BOOT)/boot1.bin of=$@ conv=notrunc status=none
 	dd if=$(BOOT)/boot2.bin of=$@ conv=notrunc bs=512 seek=1 status=none
 	dd if=kernel-disk.elf  of=$@ conv=notrunc bs=512 seek=64 status=none
 	dd if=fs.img           of=$@ conv=notrunc bs=512 seek=2048 status=none
 	@ksz=$$(wc -c < kernel-disk.elf); \
-	echo "disk.img: kernel-disk.elf is $$ksz bytes ($$(( ($$ksz + 511) / 512 )) sectors), must fit in (2048-64)=1984 sectors"; \
+	echo "disk.img: CHS=$(DISK_CYL)/$(DISK_HEAD)/$(DISK_SPT) ($(DISK_SECTORS) sectors), kernel-disk.elf=$$ksz bytes ($$(( ($$ksz + 511) / 512 )) sectors)"; \
 	if [ $$(( ($$ksz + 511) / 512 )) -gt 1984 ]; then \
 	  echo "kernel-disk.elf too big to fit before fs.img"; exit 1; \
 	fi
@@ -261,9 +269,11 @@ debug-disk: disk.img
 run-86box: disk.img
 	@echo "Point 86Box at: $(PWD)/disk.img"
 	@echo "Suggested machine: Socket 7 / Pentium / PIIX4"
-	@echo "  HDD: primary master, file=$(PWD)/disk.img"
+	@echo "  HDD: primary master, type 40 (CHS $(DISK_CYL)/$(DISK_HEAD)/$(DISK_SPT))"
+	@echo "       file=$(PWD)/disk.img"
 	@echo "  Sound: SB16 base 0x220 IRQ 5 DMA 1 HDMA 5"
-	@echo "  Serial: COM1 → host file or TCP for kernel printf"
+	@echo "  Network: NE2000 ISA, I/O 0x300, IRQ 9"
+	@echo "  Serial: COM1 (optional — OS boots fine without it)"
 
 clean:
 	rm -f $(K)/*.o kernel.elf

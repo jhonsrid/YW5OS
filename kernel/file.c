@@ -69,6 +69,20 @@ void fileclose(struct file *f)
     }
 }
 
+/* Count unique open pipe objects. Each pipe has two fds (read +
+ * write); we count each pipe once by only counting the writable
+ * side. Used by SYS_meminfo. Each pipe is one kalloc'd page. */
+int file_count_pipes(void)
+{
+    int n = 0;
+    for (int i = 0; i < NFILE; i++) {
+        if (ftable[i].ref > 0 && ftable[i].type == FD_PIPE &&
+            ftable[i].writable)
+            n++;
+    }
+    return n;
+}
+
 int filestat(struct file *f, struct stat *st)
 {
     if (f->type == FD_INODE || f->type == FD_DEVICE) {

@@ -78,6 +78,8 @@ struct r_file {
 
 static struct r_file r_pool[HFS_NFILES];
 
+uint32 hostfs_pool_bytes(void) { return (uint32)sizeof(r_pool); }
+
 static int rfile_alloc(void)
 {
     for (int i = 0; i < HFS_NFILES; i++) {

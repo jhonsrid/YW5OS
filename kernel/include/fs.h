@@ -138,5 +138,8 @@ int         dirlink(struct inode *dp, const char *name, uint32 inum);
 struct inode *namei(const char *path);
 struct inode *nameiparent(const char *path, char *name);
 
+uint32 fs_free_blocks(void);
+uint32 fs_free_inodes(void);
+
 extern struct superblock sb;
 #endif

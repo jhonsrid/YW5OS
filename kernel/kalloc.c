@@ -30,8 +30,20 @@ void kfree(void *va)
 
     if (a % PAGE_SIZE != 0)
         panic("kfree: unaligned %p", va);
-    if (a < (uint32)__end || V2P(a) >= PHYSTOP)
-        panic("kfree: out of range %p", va);
+    /* Two valid ranges:
+     *   - Reclaimed conventional memory: phys 0x1000..0x9FFFF
+     *     (below the VGA hole; page 0 excluded for null-deref safety)
+     *   - Normal kernel heap: phys V2P(__end)..PHYSTOP
+     * Anything else — page 0, the VGA/ROM hole (0xA0000..0xFFFFF),
+     * the kernel image itself, or above PHYSTOP — is rejected. */
+    {
+        uint32 phys = V2P(a);
+        int low_ok  = (phys >= 0x1000 && phys < 0xA0000);
+        int high_ok = (phys >= (V2P((uint32)__end) & ~(PAGE_SIZE - 1))
+                       && phys < PHYSTOP);
+        if (!low_ok && !high_ok)
+            panic("kfree: out of range %p (phys %x)", va, phys);
+    }
 
     /* Fill with junk to catch use-after-free. */
     uint8 *p = (uint8 *)va;
@@ -61,6 +73,9 @@ void *kalloc(void)
     return (void *)fp;
 }
 
+static uint32 total_phys;   /* total managed memory (bytes) */
+static uint32 initial_nfree; /* free page count right after kinit */
+
 void kinit(uint32 phys_top)
 {
     kmem.freelist = NULL;
@@ -71,6 +86,7 @@ void kinit(uint32 phys_top)
        outside the kernel's mapped region and fault on first use. */
     if (phys_top > PHYSTOP)
         phys_top = PHYSTOP;
+    total_phys = phys_top;
 
     /* Free all pages from the first page after the kernel image up
        to phys_top. We work in kernel virtual addresses; the high-half
@@ -81,12 +97,46 @@ void kinit(uint32 phys_top)
     for (uint32 a = start; a + PAGE_SIZE <= end; a += PAGE_SIZE)
         kfree((void *)a);
 
-    klog("kinit", "%u free pages (%u MB), phys_top=0x%x",
-           kmem.nfree, (kmem.nfree * PAGE_SIZE) / (1024 * 1024),
-           phys_top);
+    /* Reclaim conventional memory below the kernel load point.
+       By this time we're long past real mode — the IVT, BDA,
+       bootloader scratch, and multiboot info have all been copied
+       into kernel globals and are dead. Page 0 is deliberately
+       skipped so null-pointer dereferences still fault. The VGA
+       hole at 0xA0000..0xBFFFF is hardware video RAM and the ROM
+       area at 0xC0000..0xFFFFF is read-only; neither is usable.
+       This reclaims ~604 KiB of real RAM (pages 0x1000..0x9FFFF). */
+    for (uint32 a = (uint32)P2V(0x1000);
+         a < (uint32)P2V(0xA0000);
+         a += PAGE_SIZE)
+        kfree((void *)a);
+
+    initial_nfree = kmem.nfree;
+
+    /* Total managed memory = reserved holes + kernel image + free pool.
+       This stays constant for the lifetime of the kernel; the mem
+       command uses it as the denominator for its breakdown. */
+    uint32 kern_end = PGROUNDUP(V2P((uint32)__end));
+    total_phys = 0x1000                      /* page 0 (null guard) */
+               + (0x100000u - 0xA0000u)      /* VGA/ROM hole */
+               + (kern_end - 0x100000u)      /* kernel image */
+               + initial_nfree * PAGE_SIZE;  /* free pool */
+
+    klog("kinit", "%u free pages (%u KiB), total managed %u KiB",
+           kmem.nfree, (kmem.nfree * PAGE_SIZE) / 1024,
+           total_phys / 1024);
 }
 
 uint32 kmem_free_pages(void)
 {
     return kmem.nfree;
+}
+
+uint32 kmem_total_phys(void)
+{
+    return total_phys;
+}
+
+uint32 kmem_initial_free(void)
+{
+    return initial_nfree;
 }

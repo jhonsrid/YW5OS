@@ -130,5 +130,7 @@ struct trapframe {
 #define SYS_ps        54
 #define SYS_rlog      55
 #define SYS_klog_dump 56
+#define SYS_statfs    57
+#define SYS_meminfo   58
 
 void trap(struct trapframe *tf);

@@ -118,6 +118,38 @@ struct ps_entry {
 };
 int   ps(struct ps_entry *out, int max);  /* returns count, -1 on error */
 
+/* Filesystem statistics — populated by statfs(). */
+struct statfs {
+    uint32 bsize;          /* fs block size in bytes */
+    uint32 blocks;         /* total fs blocks */
+    uint32 bfree;          /* free blocks */
+    uint32 inodes;         /* total inodes */
+    uint32 ifree;          /* free inodes */
+};
+int   statfs(struct statfs *st);
+
+/* Memory usage snapshot — populated by meminfo(). */
+struct meminfo {
+    uint32 total;           /* total physical RAM (bytes) */
+    uint32 free;            /* free pages × PAGE_SIZE */
+    /* Kernel static (below first free page): */
+    uint32 kern_reserved;   /* 0x00000..0x100000: IVT, BIOS, VGA, ROMs —
+                               address space the PC architecture reserves
+                               below the kernel load point; not all of it
+                               is real RAM */
+    uint32 kern_code;       /* kernel text + rodata + data + small BSS */
+    uint32 kern_bufcache;   /* disk buffer cache pool (NBUF × struct buf) */
+    uint32 kern_tcp;        /* TCP TCB pool (NTCB × struct tcb) */
+    uint32 kern_hostfs;     /* hostfs r_pool */
+    uint32 kern_other;      /* rest of BSS (proc table, inode/file cache, ...) */
+    /* Dynamically allocated (from page allocator): */
+    uint32 user_total;      /* sum of all proc->sz */
+    uint32 kstacks;         /* kernel stacks */
+    uint32 pipes;           /* active pipe pages */
+    uint32 alloc_other;     /* residual (page tables, ...) */
+};
+int   meminfo(struct meminfo *mi);
+
 /* Kernel ring-buffer log. Layout must match kernel struct klog_entry. */
 #define KLOG_TAG_MAX  16
 #define KLOG_MSG_MAX  112
