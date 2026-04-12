@@ -206,7 +206,7 @@ int ne2000_init(void)
 
     /* Read MAC address from card RAM offset 0..11. The PROM
      * duplicates each byte (so reads come back as MAC[0], MAC[0],
-     * MAC[1], MAC[1], ...) — we keep every other byte. */
+     * MAC[1], MAC[1], ...) -- we keep every other byte. */
     cmd(CR_STP | CR_RD2);
     remote_dma_setup(0x0000, 12, CR_RD0);
     uint8 prom[12];
@@ -309,7 +309,7 @@ static void rx_one(uint8 page)
 
     uint16 len = (uint16)h.count_lo | ((uint16)h.count_hi << 8);
     if (len < 4 || len > PBUF_SIZE + 4) {
-        /* Garbage — bump BNRY to next packet and bail. */
+        /* Garbage -- bump BNRY to next packet and bail. */
         ne_next_pkt = h.next;
         return;
     }
@@ -352,7 +352,7 @@ void ne2000_intr(void)
         outb(NE_ISR, isr);    /* ack everything we're about to handle */
 
         if (isr & ISR_OVW) {
-            /* Receive ring overflowed — datasheet section 7 has a
+            /* Receive ring overflowed -- datasheet section 7 has a
              * 5-step recovery sequence. Simplified: stop, drain TX,
              * reset BNRY, restart with the ring empty. */
             cmd(CR_STP | CR_RD2);
@@ -389,7 +389,7 @@ void ne2000_intr(void)
         }
 
         if (isr & (ISR_PTX | ISR_TXE)) {
-            /* Nothing to do — TX is fire-and-forget for now. */
+            /* Nothing to do -- TX is fire-and-forget for now. */
         }
     }
 

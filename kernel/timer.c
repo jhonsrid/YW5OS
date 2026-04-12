@@ -6,7 +6,7 @@
  *
  * TICK_HZ = 1000 gives a 1 ms tick, which is the resolution of usleep's
  * yield-loop and frame pacing in user space. The PIT divisor lands at
- * 1193 (actual 1000.151 Hz, 0.015 % fast — irrelevant for our uses).
+ * 1193 (actual 1000.151 Hz, 0.015 % fast -- irrelevant for our uses).
  */
 
 #include "types.h"
@@ -64,7 +64,7 @@ uint32 gettime(void)
  * computed lazily from vm-clock, but the corresponding timer IRQ is
  * dispatched by a separate event scheduler. There's a small window
  * where the latched counter has already wrapped (elapsed≈0) while
- * `ticks` hasn't yet been bumped — uptime_us would otherwise jump
+ * `ticks` hasn't yet been bumped -- uptime_us would otherwise jump
  * backwards by one tick period.
  *
  * Robust fix: cache the last value returned and clamp the new

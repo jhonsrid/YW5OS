@@ -68,7 +68,7 @@ int consoleread(int user, char *dst, int n)
     /* If a foreground process has been established (console_fg_pid != 0)
        and the caller is NOT it, return 0 (EOF) immediately. This
        prevents background processes from blocking on console input
-       forever — they just see end-of-file and exit, freeing their
+       forever -- they just see end-of-file and exit, freeing their
        memory. Similar to Unix SIGTTIN but without signals. */
     if (console_fg_pid > 0 && curproc && curproc->pid != console_fg_pid)
         return 0;
@@ -107,7 +107,7 @@ int console_readraw(void)
     cons.rawmode = 1;
     if (curproc)
         console_fg_pid = curproc->pid;
-    /* Bail out on a pending signal before consuming any input —
+    /* Bail out on a pending signal before consuming any input --
        sendsig flips the proc back to RUNNABLE but doesn't wake the
        channel, so without this the loop would re-sleep and then
        consume the very next byte that arrives, effectively eating
@@ -148,7 +148,7 @@ void console_intr(int c)
     if (cons.rawmode) {
         if (c == C('C')) {
             /* Route to whoever last called into the console reader,
-               not to whatever's running on the CPU at IRQ time —
+               not to whatever's running on the CPU at IRQ time --
                the foreground process is almost always asleep in
                console_readraw, not curproc. */
             if (console_fg_pid > 1)

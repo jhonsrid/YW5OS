@@ -11,18 +11,18 @@
  *
  *      pixel (x, y) = byte at offset y * 320 + x
  *
- * No Map Mask juggling, no plane switching — `fb[y*320+x] = c;`
+ * No Map Mask juggling, no plane switching -- `fb[y*320+x] = c;`
  * just works. memset() / memcpy() also Just Work for solid fills
  * and back-buffer flushes.
  *
  * Trade-off vs Mode X: Mode 13h fits exactly one screen in the
  * 64 KiB CPU window, so there's no second buffer in VRAM that we
- * could swap to via the CRTC start-address registers — i.e. no
+ * could swap to via the CRTC start-address registers -- i.e. no
  * hardware page flipping. User code that wants double buffering
  * allocates its own back buffer in regular RAM and memcpys it to
  * the LFB on each frame (optionally vsync-locked via fbvsync).
  *
- * The kernel itself never enters Mode 13h — the kernel console
+ * The kernel itself never enters Mode 13h -- the kernel console
  * stays in BIOS text mode 3 throughout. Graphics applications go
  * through the fbmap/fbinfo/fbflip/fbvsync syscalls, which call
  * vga_enter_mode13() and friends. On process exit the kernel
@@ -43,7 +43,7 @@
 /* Switch from BIOS text mode 3 into Mode 13h. Programs the
  * Sequencer / CRTC / Graphics Controller / Attribute Controller
  * register sets that the BIOS would write for int 10h AX=0x13.
- * The DAC is left untouched here — call vga_palette_setup_332()
+ * The DAC is left untouched here -- call vga_palette_setup_332()
  * separately if you want a known palette. After this returns the
  * card is scanning out 320x200 from VRAM offset 0; the CPU window
  * at 0xA0000 is live and ready for direct byte writes. */

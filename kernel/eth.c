@@ -83,7 +83,7 @@ void eth_input(struct pbuf *p)
         ip_input(p);
         break;
     default:
-        /* Unknown ethertype — silently drop. */
+        /* Unknown ethertype -- silently drop. */
         break;
     }
 }

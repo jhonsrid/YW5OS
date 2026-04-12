@@ -4,7 +4,7 @@ The kernel includes a small TCP/IP stack driving an ISA NE2000-compatible NIC (`
 
 | Layer | Notes |
 |---|---|
-| Driver | NE2000 at I/O 0x300, IRQ 9 — `ne2000_init` reads the MAC out of the PROM |
+| Driver | NE2000 at I/O 0x300, IRQ 9 -- `ne2000_init` reads the MAC out of the PROM |
 | Ethernet | Frame TX/RX, type-based demultiplex |
 | ARP | Resolves next-hop MACs, broadcast on cold cache, special-cases 0xFFFFFFFF |
 | IPv4 | Single-address host, no fragmentation |
@@ -13,7 +13,7 @@ The kernel includes a small TCP/IP stack driving an ISA NE2000-compatible NIC (`
 | DHCP | Synchronous client at boot, 3-second timeout, falls back to static `10.0.2.15/24` if no lease |
 | TCP | Multi-TCB pool, BSD-style `accept` returns a new fd, single retransmit slot per TCB driven by the timer IRQ, RFC 6298 RTO defaults |
 
-The address obtained at boot (along with mask, gateway, DNS, and lease) is logged via `klog` under the `net` tag — see `dmesg net`. Use `ping`, `echod`, `tcpc`, and `telnetd` from the shell.
+The address obtained at boot (along with mask, gateway, DNS, and lease) is logged via `klog` under the `net` tag -- see `dmesg net`. Use `ping`, `echod`, `tcpc`, and `telnetd` from the shell.
 
 ```bash
 $ ping 10.0.2.2
@@ -40,4 +40,4 @@ $ exit
 
 Exit a session via the `exit`/`logout` builtin, Ctrl-D on an empty line, or by closing the client. The shell auto-detects whether stdin is a terminal (`fstat → T_DEVICE`) or a socket and switches between raw-keystroke + history input and a plain line-buffered read loop accordingly. `more` does the same and reads `$LINES`/`$COLUMNS` from the environment for screen sizing over telnet.
 
-Console-only syscalls (`fbmap`, `readraw`, `readraw_nb`, `setfgpid`) are gated on the calling process owning at least one fd to the local console — telnet sessions can't grab the framebuffer or steal keystrokes from whoever is at the keyboard. `bounce` and `gfxtest` therefore exit cleanly with `fbmap failed` over telnet, while `play`/`vgmplay`/`more`/`ps`/etc. work normally.
+Console-only syscalls (`fbmap`, `readraw`, `readraw_nb`, `setfgpid`) are gated on the calling process owning at least one fd to the local console -- telnet sessions can't grab the framebuffer or steal keystrokes from whoever is at the keyboard. `bounce` and `gfxtest` therefore exit cleanly with `fbmap failed` over telnet, while `play`/`vgmplay`/`more`/`ps`/etc. work normally.

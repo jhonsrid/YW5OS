@@ -3,7 +3,7 @@
  *
  * Mode 13h is a flat 320x200x256 framebuffer at the user-mapped
  * VGA window. The window lives in the legacy A0000 aperture, so
- * every byte written to it traps into QEMU's emulated VGA path —
+ * every byte written to it traps into QEMU's emulated VGA path --
  * a full 64 KiB blit is ~16k MMIO callbacks per frame and is the
  * dominant cost of presentation.
  *
@@ -15,11 +15,11 @@
  * Tear-free: the present is done via fbpresent(), an atomic syscall
  * that waits for vblank then blits the rect with interrupts off so
  * the timer can't preempt us mid-blit (which is what was causing
- * residual tearing — the raster would catch our writes if we got
+ * residual tearing -- the raster would catch our writes if we got
  * scheduled away between fbvsync and the blit).
  *
  * Ctrl-C: the kernel default SIGINT handler exits the process,
- * which calls proc_release_fb in the kernel — that drops the
+ * which calls proc_release_fb in the kernel -- that drops the
  * card back to BIOS text mode 3, so no special signal handler is
  * needed here.
  */
@@ -32,7 +32,7 @@
 #define BALL_R  32
 #define BALL_D  (2 * BALL_R + 1)
 
-/* 3-3-2 RGB packing — same encoding as the kernel DAC palette. */
+/* 3-3-2 RGB packing -- same encoding as the kernel DAC palette. */
 static unsigned char rgb(int r, int g, int b)
 {
     return (unsigned char)(((r & 0xE0))      |
@@ -47,7 +47,7 @@ static unsigned char *bgimg;      /* pre-rendered grid background */
 
 /* Build the static grid background once: dark blue field, lighter
  * blue grid lines on a 32-pixel pitch, 2-pixel white border. The
- * gradient from the BGA-era bounce is dropped — 3-3-2 only has
+ * gradient from the BGA-era bounce is dropped -- 3-3-2 only has
  * 4 blue levels, so a vertical fade looks like coarse banding. */
 static void make_bg(unsigned char field, unsigned char grid, unsigned char border)
 {
@@ -77,7 +77,7 @@ static void clear_to_bg(void)
  *   nx = dx / R           (in [-1, 1])
  *   ny = dy / R
  *   nz = sqrt(1 - nx² - ny²)
- *   lat = ny mapped into [0, NLAT)         (no asin — bands are
+ *   lat = ny mapped into [0, NLAT)         (no asin -- bands are
  *                                            equal-dy, which on a
  *                                            chunky 320x200 ball
  *                                            looks fine)
@@ -86,7 +86,7 @@ static void clear_to_bg(void)
  * To draw a frame, we walk the table and for each interior pixel
  * compute  band = ((lon + spin) >> 5) & 7  (8 wedges) and pick
  * red or white from a (lat + band) parity check. The whole rotation
- * comes for free — only one integer add per pixel per frame.
+ * comes for free -- only one integer add per pixel per frame.
  */
 
 #define BALL_NLAT   4
@@ -314,7 +314,7 @@ int main(int argc, char **argv)
 
     /* Previous ball position so we can compute the union bbox of
        (prev ∪ cur) each frame for the dirty present. -1 means
-       "no previous frame" — we present the whole screen on the
+       "no previous frame" -- we present the whole screen on the
        first iteration to flush the static background. */
     int prev_bx = -1, prev_by = -1;
 

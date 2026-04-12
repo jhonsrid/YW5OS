@@ -3,7 +3,7 @@
  *
  * Just enough to drive DHCP. No socket layer, no checksum on send
  * (the IPv4 spec makes UDP checksum optional and we set it to 0).
- * Inbound checksum is also not verified — for DHCP traffic on a
+ * Inbound checksum is also not verified -- for DHCP traffic on a
  * lossless link this is fine, and any junk gets dropped at the
  * application layer (DHCP magic + xid match).
  */

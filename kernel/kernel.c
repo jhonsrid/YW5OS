@@ -6,7 +6,7 @@
  *   3. Physical page allocator (kalloc.c).
  *   4. First user process from embedded initcode + scheduler.
  *
- * The kernel runs the entire time in BIOS-default text mode 3 — the
+ * The kernel runs the entire time in BIOS-default text mode 3 -- the
  * console is the 80x25 character buffer at 0xB8000 driven by
  * kernel/vga_text.c. Graphics applications switch the card into VGA
  * Mode X (320x240x256 unchained) at runtime via direct register
@@ -26,6 +26,7 @@
 #include "proc.h"
 #include "console.h"
 #include "kbd.h"
+#include "klog.h"
 #include "buf.h"
 #include "fs.h"
 #include "file.h"
@@ -48,7 +49,7 @@ extern void vga_text_init_cursor(void);
 
 #define MULTIBOOT1_BOOTLOADER_MAGIC 0x2BADB002
 
-/* Minimal multiboot1 info struct — only the fields we currently care about. */
+/* Minimal multiboot1 info struct -- only the fields we currently care about. */
 struct mb_info_min {
     uint32 flags;
     uint32 mem_lower;
@@ -60,7 +61,7 @@ static struct boot_info g_bootinfo;
 void kernel_main(uint32 mb_magic, uint32 mb_info)
 {
     /* Set up the hardware block cursor BEFORE we snapshot the VGA
-       state — the snapshot then captures the cursor shape, so any
+       state -- the snapshot then captures the cursor shape, so any
        future restore from Mode X also has the cursor ready. */
     vga_text_init_cursor();
 
@@ -72,7 +73,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
 
     /* Clear the VGA text buffer so any printf from this point on
        appears on a clean screen. Pure memory writes + an outb to
-       the CRTC — no init needed. */
+       the CRTC -- no init needed. */
     vga_text_clear();
     klog_init();
 
@@ -86,11 +87,13 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
      *       boot_info struct in low memory; copy it across.
      * Past this point the rest of the kernel only sees boot_info. */
     g_bootinfo.magic = BOOTINFO_MAGIC;
+    int loader_type = 0;  /* 0=unknown, 1=disk, 2=multiboot */
     if (mb_magic == BOOTINFO_MAGIC && mb_info) {
         struct boot_info *src = (struct boot_info *)(mb_info + 0xC0000000u);
         g_bootinfo = *src;
         printf("  loader  = yw5os disk bootloader (drive 0x%x)\n",
                g_bootinfo.boot_drive);
+        loader_type = 1;
     } else if (mb_magic == MULTIBOOT1_BOOTLOADER_MAGIC && mb_info) {
         struct mb_info_min *mbi = (struct mb_info_min *)(mb_info + 0xC0000000u);
         if (mbi->flags & 0x1) {
@@ -98,6 +101,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
             g_bootinfo.mem_upper_kb = mbi->mem_upper;
         }
         printf("  loader  = multiboot1\n");
+        loader_type = 2;
     } else {
         printf("  loader  = unknown (magic=0x%x)\n", mb_magic);
     }
@@ -142,6 +146,18 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     idt_init();
     pic_init();
 
+    /* Now safe to klog (IDT installed). Log the boot info we gathered
+       earlier with printf. */
+    klog("boot", "yw5os/i386 booting");
+    if (loader_type == 1)
+        klog("boot", "loader=disk (drive 0x%x)", g_bootinfo.boot_drive);
+    else if (loader_type == 2)
+        klog("boot", "loader=multiboot1");
+    else
+        klog("boot", "loader=unknown");
+    klog("boot", "mem: lower=%u KiB upper=%u KiB",
+         g_bootinfo.mem_lower_kb, g_bootinfo.mem_upper_kb);
+
     kinit(phys_top);
 
     ide_init();
@@ -162,6 +178,23 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     fsinit(0);
     initlog(0, &sb);
     fileinit();
+
+    /* Set the wall clock from /etc/epoch as early as possible so
+       klog timestamps are meaningful for the remaining boot. */
+    {
+        struct inode *ep = namei("/etc/epoch");
+        if (ep) {
+            ilock(ep);
+            char ebuf[16] = {0};
+            readi(ep, ebuf, 0, 15);
+            iunlockput(ep);
+            uint32 epoch = 0;
+            for (int i = 0; ebuf[i] >= '0' && ebuf[i] <= '9'; i++)
+                epoch = epoch * 10 + (ebuf[i] - '0');
+            if (epoch > 0)
+                setclock(epoch);
+        }
+    }
 
     proc_init();
     userinit();

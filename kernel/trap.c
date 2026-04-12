@@ -76,6 +76,9 @@ void trap(struct trapframe *tf)
         switch (irq) {
         case IRQ_TIMER:
             timer_irq();
+            if (curproc)
+                curproc->cpu_ticks++;
+            timer_wake_sleepers();
             /* Run TCP retransmit checks at ~10 Hz. */
             {
                 static int tcp_tick_div;

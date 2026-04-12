@@ -4,7 +4,7 @@
  * NTCB-entry pool, BSD-style accept that returns a new fd backed
  * by a connection TCB while the listener stays open. Server-only
  * (no SACK, no Nagle, no PAWS, no out-of-order reassembly, no
- * fragmentation, no retransmit timer yet — that's the next
+ * fragmentation, no retransmit timer yet -- that's the next
  * follow-on). Active open via tcp_socket_connect for clients.
  *
  * State machine: LISTEN → SYN_RCVD → ESTABLISHED → CLOSE_WAIT →
@@ -92,6 +92,11 @@ struct tcb {
     struct tcb *accept_q[ACCEPT_Q_SIZE];
     int     accept_q_head;
     int     accept_q_tail;
+
+    /* If nonzero, 0x03 (Ctrl-C) in the rx stream delivers SIGINT
+     * to this pid instead of being returned as data. Used by the
+     * shell to make Ctrl-C work over telnet sessions. */
+    int     tty_pid;
 };
 
 static struct tcb tcb_pool[NTCB];
@@ -197,7 +202,7 @@ static uint16 tcp_checksum(struct tcp_hdr *th, int seg_len,
 /* ---- Send ------------------------------------------------------ */
 
 /* Build a TCP header into a pbuf and ship it via ip_output. seq is
- * the sequence number to put on the wire — for fresh sends this is
+ * the sequence number to put on the wire -- for fresh sends this is
  * t->snd_nxt; for retransmits the caller passes the saved rt_seq. */
 static void tcp_emit(struct tcb *t, uint32 seq, uint8 flags,
                      const void *data, int data_len)
@@ -234,7 +239,7 @@ static void tcp_send(struct tcb *t, uint8 flags, const void *data, int data_len)
 
     /* Arm the retransmit slot for any segment that consumes a
      * sequence number (SYN, FIN, or data). Pure ACKs aren't
-     * retransmitted — we'll send a fresh ACK on the next event. */
+     * retransmitted -- we'll send a fresh ACK on the next event. */
     int needs_rt = (flags & (TCP_SYN | TCP_FIN)) || data_len > 0;
     if (needs_rt) {
         t->rt_pending     = 1;
@@ -298,14 +303,29 @@ static void tcp_clear_rt(struct tcb *t)
     t->rt_flags    = 0;
     t->rt_len      = 0;
     t->rt_attempts = 0;
+    wakeup(&t->tx_buf);  /* unblock flush waiting for ACK */
 }
 
+/* Flush pending TX data. When called from process context (curproc
+ * != NULL), waits for any in-flight retransmit to be ACK'd first so
+ * we don't overwrite the single retransmit slot. When called from
+ * IRQ context (tcp_input), sends immediately -- the retransmit slot
+ * may be overwritten, but that's better than panicking on sleep. */
 static void tcp_flush_tx(struct tcb *t)
 {
     if (t->state != TCP_ESTABLISHED && t->state != TCP_CLOSE_WAIT)
         return;
     if (t->tx_len == 0)
         return;
+    if (curproc) {
+        while (t->rt_pending) {
+            if (t->state != TCP_ESTABLISHED && t->state != TCP_CLOSE_WAIT)
+                return;
+            if (curproc->killed || curproc->pending_sig)
+                return;
+            sleep(&t->tx_buf);
+        }
+    }
     tcp_send(t, TCP_ACK | TCP_PSH, t->tx_buf, t->tx_len);
     t->tx_len = 0;
     wakeup(&t->tx_buf);
@@ -351,7 +371,7 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
     /* 5-tuple lookup first. */
     struct tcb *t = find_connection(dst_port, src_ip, src_port);
 
-    /* No matching connection — maybe a SYN to a listener. */
+    /* No matching connection -- maybe a SYN to a listener. */
     if (!t) {
         if ((flags & TCP_SYN) && !(flags & TCP_ACK)) {
             struct tcb *l = find_listener(dst_port);
@@ -481,9 +501,37 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
             int copy = data_len;
             if (copy > RX_BUF_SIZE - t->rx_len)
                 copy = RX_BUF_SIZE - t->rx_len;
-            memmove(t->rx_buf + t->rx_len, data, copy);
-            t->rx_len  += copy;
-            t->rcv_nxt += copy;
+            /* For tty sockets: intercept Ctrl-C (0x03) and strip
+               telnet IAC sequences (0xFF ...) so they don't appear
+               as garbage to the shell. */
+            if (t->tty_pid > 0) {
+                int out = 0;
+                for (int i = 0; i < copy; i++) {
+                    uint8 ch = (uint8)data[i];
+                    if (ch == 0x03) {
+                        sendsig(t->tty_pid, SIGINT);
+                    } else if (ch == 0xFF && i + 1 < copy) {
+                        /* IAC byte -- skip the command.
+                           WILL/WONT/DO/DONT = 3 bytes total.
+                           SB = variable (skip to IAC SE). */
+                        uint8 cmd = (uint8)data[i + 1];
+                        if (cmd >= 251 && cmd <= 254 && i + 2 < copy)
+                            i += 2;   /* skip IAC + cmd + option */
+                        else
+                            i += 1;   /* skip IAC + cmd */
+                    } else if (ch == 0xFF) {
+                        /* Lone IAC at end of segment, skip it */
+                    } else {
+                        t->rx_buf[t->rx_len + out++] = data[i];
+                    }
+                }
+                t->rx_len  += out;
+                t->rcv_nxt += copy;
+            } else {
+                memmove(t->rx_buf + t->rx_len, data, copy);
+                t->rx_len  += copy;
+                t->rcv_nxt += copy;
+            }
             wakeup(&t->rx_buf);
         }
 
@@ -635,7 +683,7 @@ int tcp_socket_read(struct tcb *t, char *dst, int n)
      * window without having to fall back on a zero-window probe.
      * Without this, a payload that exactly fills the rx buffer parks
      * the peer in zero-window state for a full RTO (~1 s) per chunk
-     * — which is what made hostfs reads of 4 KiB chunks crawl. */
+     * -- which is what made hostfs reads of 4 KiB chunks crawl. */
     int half = RX_BUF_SIZE / 2;
     if (prev_len >= half && t->rx_len < half &&
         (t->state == TCP_ESTABLISHED || t->state == TCP_CLOSE_WAIT)) {
@@ -644,13 +692,13 @@ int tcp_socket_read(struct tcb *t, char *dst, int n)
     return copy;
 }
 
-int tcp_socket_write(struct tcb *t, const char *src, int n)
+void tcp_set_tty_pid(struct tcb *t, int pid)
 {
-    if (!t)
-        return -1;
-    if (t->state != TCP_ESTABLISHED && t->state != TCP_CLOSE_WAIT)
-        return -1;
+    if (t) t->tty_pid = pid;
+}
 
+static int tcp_socket_write_raw(struct tcb *t, const char *src, int n)
+{
     int written = 0;
     while (written < n) {
         while (t->tx_len >= TX_BUF_SIZE) {
@@ -671,6 +719,41 @@ int tcp_socket_write(struct tcb *t, const char *src, int n)
     return written;
 }
 
+int tcp_socket_write(struct tcb *t, const char *src, int n)
+{
+    if (!t)
+        return -1;
+    if (t->state != TCP_ESTABLISHED && t->state != TCP_CLOSE_WAIT)
+        return -1;
+
+    /* For tty sockets, translate bare \n to \r\n so remote terminals
+       get proper carriage returns. Copy into a local buffer with the
+       translation applied, then write in one shot to avoid per-line
+       TCP segments. */
+    if (t->tty_pid > 0) {
+        char xlat[512];
+        int i = 0;
+        while (i < n) {
+            int out = 0;
+            while (i < n && out < (int)sizeof(xlat) - 1) {
+                if (src[i] == '\n') {
+                    xlat[out++] = '\r';
+                    if (out < (int)sizeof(xlat))
+                        xlat[out++] = '\n';
+                } else {
+                    xlat[out++] = src[i];
+                }
+                i++;
+            }
+            if (tcp_socket_write_raw(t, xlat, out) < 0)
+                return i > 0 ? i : -1;
+        }
+        return n;
+    }
+
+    return tcp_socket_write_raw(t, src, n);
+}
+
 void tcp_socket_close(struct tcb *t)
 {
     if (!t || !t->in_use)
@@ -686,7 +769,7 @@ void tcp_socket_close(struct tcb *t)
         return;
     }
 
-    /* LISTEN, SYN_SENT, SYN_RCVD, LAST_ACK or CLOSED — just drop
+    /* LISTEN, SYN_SENT, SYN_RCVD, LAST_ACK or CLOSED -- just drop
      * the slot. Pending accepts on this listener bail out. */
     tcb_free(t);
 }

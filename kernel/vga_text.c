@@ -3,7 +3,7 @@
  *
  * Character buffer at physical 0xB8000 (80x25 colour text, mode 3).
  * Uses the standard VGA hardware cursor (positioned via CRTC
- * registers 0x0E/0x0F) — no software cursor overhead.
+ * registers 0x0E/0x0F) -- no software cursor overhead.
  *
  * Supported CSI sequences (\e[...):
  *   \e[H  or \e[r;cH   cursor position (1-based, default 1;1)
@@ -63,7 +63,7 @@ static void hw_cursor_hide(void)
 
 void vga_text_init_cursor(void)
 {
-    /* Called at boot — set up a block cursor (scanlines 0-15)
+    /* Called at boot -- set up a block cursor (scanlines 0-15)
        and position it at (0,0). TUI apps hide it with \e[?25l. */
     hw_cursor_show();
     hw_cursor_move();

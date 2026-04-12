@@ -18,7 +18,7 @@
  * stereo, when 0 it acts exactly like an OPL2 (9 channels, mono,
  * no per-channel L/R bits in 0xC0+ch). The kernel's opl3 driver
  * lazily inits with NEW=1, so for an OPL2 file we explicitly clear
- * NEW after the lazy init runs — otherwise the OPL2 file's writes
+ * NEW after the lazy init runs -- otherwise the OPL2 file's writes
  * to 0xC0+ch wouldn't have the L/R stereo bits set and the channels
  * would be silent. We auto-detect from the YM3812 vs YMF262 clock
  * fields in the VGM header.
@@ -27,14 +27,14 @@
  * to uptime_us at start), advance it by the wait amount of each
  * command, and usleep until we get there. Sample-to-us conversion
  * uses a 1/441 fractional accumulator so there's zero drift over a
- * long song — no 64-bit math, no tick-rate dependence.
+ * long song -- no 64-bit math, no tick-rate dependence.
  *
  * Metadata: VGM 1.50+ files carry a GD3 tag block (track/game/
  * system/composer/ripper) at a header-relative offset; we parse the
  * ASCII subset (most chiptune rips are pure ASCII inside UTF-16LE)
  * and print it on startup along with the total duration.
  *
- * Controls (local console only — telnet sessions can't readraw):
+ * Controls (local console only -- telnet sessions can't readraw):
  *   space  pause / unpause
  *   f / F  skip forward 10 s
  *   b / B  skip backward 10 s
@@ -146,7 +146,7 @@ static void opl3_silence(void)
  *
  * During fast-forward (forward and backward seeks both walk the
  * stream at I/O speed) we don't want to actually retrigger every
- * note we pass through — that comes out as a burst of static. We
+ * note we pass through -- that comes out as a burst of static. We
  * silence the chip first, route every register write through
  * chip_write(), and during seeking_mode the writes that carry the
  * key-on bit (0xB0+ch / 0x1B0+ch) are stashed instead of letting
@@ -307,7 +307,7 @@ static void parse_gd3(unsigned int gd3_abs)
 
 /* Process one VGM command. Returns 0 normally, -1 on end-of-stream
  * (either EOF or the explicit 0x66 end marker). On a wait command,
- * sets *out_wait to the number of samples to wait — the caller
+ * sets *out_wait to the number of samples to wait -- the caller
  * decides whether to actually sleep (normal playback) or just
  * accumulate the count (fast-forward seek). */
 static int step_one(unsigned int *out_wait)
@@ -375,7 +375,7 @@ static int step_one(unsigned int *out_wait)
             else if (cmd >= 0xA0 && cmd <= 0xBF) skip = 2;
             else if (cmd >= 0xC0 && cmd <= 0xDF) skip = 3;
             else if (cmd >= 0xE0 && cmd <= 0xFF) skip = 4;
-            /* else: unknown opcode with no defined arg width — we
+            /* else: unknown opcode with no defined arg width -- we
                skip nothing and hope it was a single byte. */
             while (skip-- > 0) (void)rd_byte();
         }
@@ -386,7 +386,7 @@ static int step_one(unsigned int *out_wait)
 
 /* ---- Seek -------------------------------------------------------- *
  *
- * VGM is a stateful register-write stream — there's no audio buffer
+ * VGM is a stateful register-write stream -- there's no audio buffer
  * to slide around in, only a chip whose state evolves command-by-
  * command. Seek forward by replaying the stream without sleeping
  * until we hit the new sample target. Seek backward by restarting
@@ -470,7 +470,7 @@ int main(int argc, char **argv)
     struct stat st;
     has_console = (fstat(0, &st) == 0 && st.type == T_DEVICE);
 
-    /* Read 0x100 bytes of header — VGM 1.71 uses up to 0xC0, but
+    /* Read 0x100 bytes of header -- VGM 1.71 uses up to 0xC0, but
        we only care about fields up through the OPL3 clock at 0x5C. */
     unsigned char hdr[0x100];
     for (int i = 0; i < (int)sizeof(hdr); i++) {
@@ -487,7 +487,7 @@ int main(int argc, char **argv)
     unsigned int version       = u32le_at(hdr + 0x08);
     unsigned int gd3_off_rel   = u32le_at(hdr + 0x14);
     total_samples              = u32le_at(hdr + 0x18);
-    /* loop_offset_rel at 0x1C is unused — we don't loop yet. */
+    /* loop_offset_rel at 0x1C is unused -- we don't loop yet. */
     loop_samples               = u32le_at(hdr + 0x20);
     (void)loop_samples;
 
@@ -551,7 +551,7 @@ int main(int argc, char **argv)
     while (!quit_flag) {
         poll_keys();
 
-        /* Pause loop — sit here until the user unpauses, quits, or
+        /* Pause loop -- sit here until the user unpauses, quits, or
            queues a seek. */
         if (paused) {
             while (paused && !quit_flag && seek_delta_sec == 0) {

@@ -55,7 +55,7 @@ void idt_init(void)
 {
     /* Build the vectors[] table for installed entries. Anything we don't
        set explicitly stays at NULL and we just install a fault stub for
-       it (vector0 — divide error — gives a useful diagnostic). */
+       it (vector0 -- divide error -- gives a useful diagnostic). */
     for (int i = 0; i < NIDT; i++)
         vectors[i] = (void *)0;
 
@@ -80,7 +80,7 @@ void idt_init(void)
                 attr |= GATE_DPL_U;       /* int $0x80 callable from ring 3 */
             set_gate(i, vectors[i], KCODE_SEL, attr);
         } else {
-            /* Unhandled — point at vector0 so we get *some* diagnostic. */
+            /* Unhandled -- point at vector0 so we get *some* diagnostic. */
             set_gate(i, vector0, KCODE_SEL, GATE_PRESENT | GATE_INT32);
         }
     }

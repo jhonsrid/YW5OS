@@ -29,6 +29,6 @@ Programs live in `/bin/`. The shell automatically searches `/bin/` when a bare c
 | `ping HOST [count]` | ICMP echo request, prints round-trip times |
 | `echod [port]` | Tiny TCP echo server (default port 23) |
 | `tcpc HOST PORT` | Connect to a TCP service and shovel bytes |
-| `telnetd` | Inetd-style remote shell over TCP (port 23) — auto-started by init |
+| `telnetd` | Inetd-style remote shell over TCP (port 23) -- auto-started by init |
 | `shutdown` | ACPI S5 power-off |
 | `runtests` | Run automated test suite |

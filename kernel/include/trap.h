@@ -3,7 +3,7 @@
 #include "types.h"
 
 /*
- * Trapframe — saved CPU state on the kernel stack at trap entry.
+ * Trapframe -- saved CPU state on the kernel stack at trap entry.
  *
  * Layout matches the push order in vectors.S:
  *   1) CPU pushes (on interrupt): [ss, useresp,] eflags, cs, eip
@@ -66,7 +66,7 @@ struct trapframe {
 #define T_MCHK       18
 #define T_SIMDERR    19
 
-/* IRQ vector base — PIC remapped to 0x20..0x2F */
+/* IRQ vector base -- PIC remapped to 0x20..0x2F */
 #define IRQ_OFFSET   32
 #define IRQ_TIMER    0
 #define IRQ_KBD      1
@@ -131,5 +131,6 @@ struct trapframe {
 #define SYS_klog_dump 56
 #define SYS_statfs    57
 #define SYS_meminfo   58
+#define SYS_settty    59
 
 void trap(struct trapframe *tf);

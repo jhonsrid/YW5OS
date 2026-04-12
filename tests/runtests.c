@@ -361,7 +361,7 @@ static void test_signals(void)
 
     /* Test signal not delivered after SIG_DFL restore */
     signal(SIGINT, SIG_DFL);
-    /* (Don't send SIGINT to self — that would kill us!) */
+    /* (Don't send SIGINT to self -- that would kill us!) */
     pass("SIG_DFL restore");
 
     /* Reset */
@@ -512,7 +512,7 @@ static void test_libc_ext2(void)
         unlink("_isattytest");
     }
 
-    /* atexit — test in a child so we don't affect the test process */
+    /* atexit -- test in a child so we don't affect the test process */
     {
         int pfd[2];
         pipe(pfd);
@@ -524,7 +524,7 @@ static void test_libc_ext2(void)
             write(pfd[1], "A", 1);
             close(pfd[1]);
             exit(0);
-            /* _run_atexit runs before exit syscall — handler should fire */
+            /* _run_atexit runs before exit syscall -- handler should fire */
         }
         close(pfd[1]);
         char c = 0;

@@ -9,7 +9,7 @@
  * Limitations (deliberate, for phase 2):
  *   - No IP options (header is always 20 bytes)
  *   - No fragmentation: we drop anything with MF set or offset != 0
- *     and never set DF/MF when sending — application data must fit
+ *     and never set DF/MF when sending -- application data must fit
  *     in a single MTU
  *   - No routing table: every destination is assumed to be on the
  *     local LAN. ARP requests go straight to dst_ip rather than to

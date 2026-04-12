@@ -11,6 +11,7 @@
 #include "fs.h"
 #include "printf.h"
 #include "klog.h"
+#include "proc.h"
 
 #define IDE_DATA      0x1F0
 #define IDE_ERROR     0x1F1
@@ -37,7 +38,7 @@
 #define SECT_PER_BLK  (BSIZE / SECTOR_SIZE)   /* 8 */
 
 /*
- * FS_LBA_OFFSET — sector offset (in 512-byte units) at which the
+ * FS_LBA_OFFSET -- sector offset (in 512-byte units) at which the
  * filesystem image starts on disk. Defaults to 0 for the legacy
  * "qemu -drive file=fs.img" build, where fs.img *is* the disk and
  * block 0 is at LBA 0. The disk-image build (kernel-disk.elf) is
@@ -61,7 +62,7 @@ static int ide_wait(int checkerr)
 
 void ide_init(void)
 {
-    /* Disable interrupts from the device — we poll. */
+    /* Disable interrupts from the device -- we poll. */
     outb(IDE_CTL, 0x02);
 
     ide_wait(0);
@@ -72,7 +73,7 @@ void ide_init(void)
         (void)inb(IDE_STATUS);
 
     /* Real PCs return 0xFF (open-bus, no drive) for an absent device,
-       not 0 — so reject both. We don't *need* to fail hard here, the
+       not 0 -- so reject both. We don't *need* to fail hard here, the
        first ide_rw will panic loudly if reads don't work. */
     uint8 st = inb(IDE_STATUS);
     if (st == 0 || st == 0xFF)
@@ -90,8 +91,14 @@ void ide_init(void)
  */
 void ide_rw(struct buf *b, int write)
 {
-    if (b->blockno >= 0xFFFFFFFFu / SECT_PER_BLK)
-        panic("ide_rw: block out of range");
+    if (b->blockno >= 0xFFFFFFFFu / SECT_PER_BLK) {
+        extern struct proc *curproc;
+        klog("ide", "block out of range: blockno=0x%x dev=%u pid=%d (%s)",
+             b->blockno, b->dev,
+             curproc ? curproc->pid : -1,
+             curproc ? curproc->name : "none");
+        panic("ide_rw: block out of range (blockno=0x%x)", b->blockno);
+    }
 
     uint32 lba = b->blockno * SECT_PER_BLK + FS_LBA_OFFSET;
 

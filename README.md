@@ -11,16 +11,16 @@ See DOCUMENTATION directory for further documentation
 - ELF32 binary loader with multi-segment support
 - Persistent filesystem on an ATA PIO disk (xv6-style log/inodes/dirs, 128 MB image, 4 KiB blocks, rwx permissions)
 - Pipes and I/O redirection (`|`, `>`, `>>`, `<`)
-- PS/2 keyboard (i8042 IRQ1) and 16550 UART (COM1, IRQ4) input — interactive over `make run`
+- PS/2 keyboard (i8042 IRQ1) input
 - Sound Blaster 16 digital audio (ISA, IRQ5, 16-bit DMA channel 5, auto-init double buffering, 44.1 kHz 16-bit stereo via `/dev/audio`)
-- Sound Blaster 16 Yamaha YMF262 (OPL3) driver — `opl3(reg, val)` syscall, plays both OPL2 and OPL3 VGM files via vgmplay
+- Sound Blaster 16 Yamaha YMF262 (OPL3) driver -- `opl3(reg, val)` syscall, plays both OPL2 and OPL3 VGM files via vgmplay
 - VGA Mode 13h graphics: kernel runs in text mode 3 by default; user programs map the 320x200x8 (3-3-2 RGB palette) framebuffer via `fbmap()` and switch the card to Mode 13h on demand. Atomic vsync-locked dirty-rect blits via `fbpresent()` for tear-free animation.
 - Device nodes: `/dev/console`, `/dev/null`, `/dev/zero`, `/dev/audio`
 - Real-time clock: build timestamp in `/etc/epoch`, `date` command, `time()`/`localtime()` support
-- Interactive console with line editing (IRQ-driven UART input, Ctrl-C/Ctrl-U/Ctrl-D)
+- Interactive console with line editing (Ctrl-C/Ctrl-U/Ctrl-D)
 - Signal handling: `signal()`, `kill()`, Ctrl-C sends SIGINT, custom handlers with `sigreturn()`
 - TCP/IP stack: NE2000 (ne2k_isa) driver, Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP client, multi-TCB TCP with BSD socket API (`socket`/`bind`/`listen`/`accept`/`connect`)
-- Inetd-style **telnetd** service for remote shell access over TCP — system services declared in `init` and launched at boot
+- Inetd-style **telnetd** service for remote shell access over TCP -- system services declared in `init` and launched at boot
 - Kernel ring-buffer log (`klog`) tagged by subsystem with wall-clock timestamps; user-space `rlog()` and `dmesg [tag]` viewer
 - Process listing via `ps` syscall and command
 - ACPI S5 shutdown (`shutdown` command)
@@ -28,7 +28,7 @@ See DOCUMENTATION directory for further documentation
 - Two boot paths: multiboot1 ELF (`make run`) and a custom MBR/stage-2 bootloader on a single 64 MiB disk image (`make run-disk` / 86Box)
 - User programs: echo, cat, ls, cp, mv, mkdir, rm, wc, pwd, sleep, chmod, more, date, clear, ps, dmesg, charset, ping, echod, tcpc, telnetd, beep, play, vgmplay, gfxtest, bounce, stress, memtest, runtests, shutdown, cc, **tcc**
 - Self-hosting C compiler (TCC 0.9.27 cross-compiled to i386)
-- Automated tests (`make test` or `runtests` from inside the OS — 126 tests)
+- Automated tests (`make test` or `runtests` from inside the OS -- 126 tests)
 
 # Hardware requirements
 - Intel 80486SX or above
@@ -37,6 +37,10 @@ See DOCUMENTATION directory for further documentation
 - Soundblaster 16 for sound
 - NE2000 or compatible for networking
 - 2MB memory (only just, 3MB is a more realistic minimum)
+
+# Limitations
+
+- **No file-level locking.** The filesystem has no advisory or mandatory locking. If multiple processes (e.g. concurrent telnet sessions) write to the same file simultaneously, the last writer wins at the block level and data may be corrupted. This is safe in practice on the single-core kernel for sequential access, but concurrent writes to the same file are not protected.
 
 
 # Prerequisites (i386 branch)
@@ -71,9 +75,8 @@ make clean    # Remove all build artifacts (preserves user/_tcc)
 
 `make run` boots the kernel under `qemu-system-i386 -machine pc`, with:
 - An IDE disk hosting `fs.img`
-- A standard VGA card (`-vga std`) — kernel runs in text mode 3, graphics programs (`gfxtest`/`bounce`) switch to Mode 13h on demand
+- A standard VGA card (`-vga std`) -- kernel runs in text mode 3, graphics programs (`gfxtest`/`bounce`) switch to Mode 13h on demand
 - An SB16 sound card for `beep`/`play`/`vgmplay`, routed to host speakers via CoreAudio
-- COM1 muxed to your stdio terminal — the OS prompt comes up there
 - An NE2000 (`ne2k_isa`) NIC on user-mode SLIRP, with QEMU `hostfwd=tcp::2323-10.0.2.15:23` mapping host port 2323 to guest port 23 for telnetd
 
 `make run-disk` boots from `disk.img`, a single 40 MiB image laid out as:

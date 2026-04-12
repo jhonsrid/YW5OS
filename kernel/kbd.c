@@ -82,7 +82,7 @@ void kbd_intr(void)
         return;
     uint8 sc = inb(KBD_DATA);
 
-    /* 0xE0 is the prefix byte for an extended scancode — the next
+    /* 0xE0 is the prefix byte for an extended scancode -- the next
      * byte we read identifies the actual key. We don't have a real
      * state machine, just a one-shot flag. 0xE1 (used for Pause)
      * is ignored. */
@@ -96,7 +96,7 @@ void kbd_intr(void)
 
     /* Extended-set keys (E0 prefix). Translate the ones we care
      * about into ANSI escape sequences and push to the console.
-     * Modifier-state isn't tracked for these — Shift+Up still
+     * Modifier-state isn't tracked for these -- Shift+Up still
      * sends plain Up, which is fine for the current shell. */
     if (e0_pending) {
         e0_pending = 0;

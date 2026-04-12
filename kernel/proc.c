@@ -19,16 +19,18 @@
 #include "log.h"
 
 #include "vga_mode13.h"
+#include "klog.h"
 
 extern char initcode[];
 extern char initcode_end[];
 
 /* If `p` had Mode 13h mapped, drop the card back to BIOS text mode
- * 3 and clear the flag. Called from exit() and sys_exec — anywhere
+ * 3 and clear the flag. Called from exit() and sys_exec -- anywhere
  * a proc may be giving up its graphics session. Idempotent. */
 void proc_release_fb(struct proc *p)
 {
     if (p->fb_mapped) {
+        klog("vga", "release_fb pid=%d", p->pid);
         vga_exit_mode13_to_text3();
         p->fb_mapped = 0;
     }
@@ -144,7 +146,7 @@ void scheduler(void)
         /* Hold IRQs off across the entire scan + context switch. swtch
          * is not atomic w.r.t. interrupts: the push/pop sequence walks
          * esp, and if an IRQ fires mid-swtch the CPU pushes the trap
-         * frame onto whatever esp points at right now — clobbering the
+         * frame onto whatever esp points at right now -- clobbering the
          * saved-register slots the matching popl's are about to read.
          * That manifests as garbage in edi/esi/ebx/ebp on the way back
          * into the scheduler. xv6 normally avoids this by holding the
@@ -169,7 +171,7 @@ void scheduler(void)
         }
 
         if (!found) {
-            /* sti+hlt is the atomic "enable IRQs and wait" pair — the
+            /* sti+hlt is the atomic "enable IRQs and wait" pair -- the
                CPU guarantees no interrupt is delivered between the two
                instructions, so we can't miss a wakeup. */
             sti();
@@ -229,6 +231,22 @@ void sleep(void *chan)
     curproc->chan = 0;
 }
 
+/* Called from the timer IRQ to wake processes whose usleep
+ * deadline has passed. Uses a dedicated channel (sleep_until)
+ * so they don't interfere with other sleep/wakeup users. */
+void timer_wake_sleepers(void)
+{
+    extern volatile uint32 ticks;
+    for (int i = 0; i < NPROC; i++) {
+        struct proc *p = &proctable[i];
+        if (p->state == SLEEPING && p->sleep_until &&
+            (int)(ticks - p->sleep_until) >= 0) {
+            p->sleep_until = 0;
+            p->state = RUNNABLE;
+        }
+    }
+}
+
 void wakeup(void *chan)
 {
     cli();
@@ -237,7 +255,7 @@ void wakeup(void *chan)
         if (p->state == SLEEPING && p->chan == chan)
             p->state = RUNNABLE;
     }
-    /* Note: we don't sti here — caller might still be in a critical
+    /* Note: we don't sti here -- caller might still be in a critical
        section. The next iret or yield will restore IF. */
 }
 
@@ -253,10 +271,11 @@ int proc_ps(struct ps_entry *out, int max)
         struct proc *p = &proctable[i];
         if (p->state == UNUSED)
             continue;
-        out[n].pid   = p->pid;
-        out[n].ppid  = p->parent ? p->parent->pid : 0;
-        out[n].state = (int)p->state;
-        out[n].sz    = p->sz;
+        out[n].pid       = p->pid;
+        out[n].ppid      = p->parent ? p->parent->pid : 0;
+        out[n].state     = (int)p->state;
+        out[n].sz        = p->sz;
+        out[n].cpu_ticks = p->cpu_ticks;
         memmove(out[n].name, p->name, sizeof(out[n].name));
         n++;
     }
@@ -353,7 +372,7 @@ int fork(void)
     np->parent = curproc;
     memmove(np->name, curproc->name, sizeof(np->name));
     memmove(np->cwd_remote, curproc->cwd_remote, sizeof(np->cwd_remote));
-    /* Child does NOT inherit Mode X ownership — only one proc can
+    /* Child does NOT inherit Mode X ownership -- only one proc can
        hold the card at a time. The hardware is shared, so if both
        parent and child thought they owned it, whichever exited
        first would yank text mode out from under the other. The
@@ -480,14 +499,14 @@ void check_signals(void)
         /* useresp is fully attacker-controlled (a user can write esp
            in ring 3 and trigger a signal), so we have to bounds-check
            the two slots we're about to write before treating them as
-           kernel-mode pointers — otherwise this is a kernel-write
+           kernel-mode pointers -- otherwise this is a kernel-write
            primitive into anything mapped in the user pgdir. The two
            writes touch [usp-8, usp), which must lie wholly inside
            the user's allocated VA range. */
         uint32 usp = curproc->tf->useresp;
         if (usp < 8 || usp >= KERNBASE ||
             usp > USER_BASE + curproc->sz) {
-            /* Bad stack — kill the process the same way an unhandled
+            /* Bad stack -- kill the process the same way an unhandled
                default signal would, so a misbehaving user just dies
                instead of corrupting the kernel. */
             exit(128 + sig);

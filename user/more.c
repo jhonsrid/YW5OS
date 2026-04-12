@@ -19,7 +19,7 @@
 #include "ulib.h"
 
 /* Pagination mode, picked once at startup from stdout's fd type. */
-#define MODE_DUMP    0   /* output is not a terminal — no paging   */
+#define MODE_DUMP    0   /* output is not a terminal -- no paging   */
 #define MODE_CONSOLE 1   /* read keystrokes via readraw()          */
 #define MODE_SOCKET  2   /* read via read(0) (line-buffered peer)  */
 static int mode;

@@ -34,8 +34,8 @@ void kfree(void *va)
      *   - Reclaimed conventional memory: phys 0x1000..0x9FFFF
      *     (below the VGA hole; page 0 excluded for null-deref safety)
      *   - Normal kernel heap: phys V2P(__end)..PHYSTOP
-     * Anything else — page 0, the VGA/ROM hole (0xA0000..0xFFFFF),
-     * the kernel image itself, or above PHYSTOP — is rejected. */
+     * Anything else -- page 0, the VGA/ROM hole (0xA0000..0xFFFFF),
+     * the kernel image itself, or above PHYSTOP -- is rejected. */
     {
         uint32 phys = V2P(a);
         int low_ok  = (phys >= 0x1000 && phys < 0xA0000);
@@ -98,7 +98,7 @@ void kinit(uint32 phys_top)
         kfree((void *)a);
 
     /* Reclaim conventional memory below the kernel load point.
-       By this time we're long past real mode — the IVT, BDA,
+       By this time we're long past real mode -- the IVT, BDA,
        bootloader scratch, and multiboot info have all been copied
        into kernel globals and are dead. Page 0 is deliberately
        skipped so null-pointer dereferences still fault. The VGA

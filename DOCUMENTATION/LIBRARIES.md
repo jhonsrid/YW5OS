@@ -2,7 +2,7 @@
 
 ## Overview
 
-yw5os uses a single shared library (`/lib/libc.so`) containing the user-space C library — printf, malloc, string functions, syscall stubs, stdio, setjmp/longjmp. Instead of linking a copy of this code into every program, each binary contains only its own code plus a small entry stub, and the kernel maps the shared library into every process at a fixed virtual address.
+yw5os uses a single shared library (`/lib/libc.so`) containing the user-space C library -- printf, malloc, string functions, syscall stubs, stdio, setjmp/longjmp. Instead of linking a copy of this code into every program, each binary contains only its own code plus a small entry stub, and the kernel maps the shared library into every process at a fixed virtual address.
 
 This reduces `/bin` from ~3 MiB to ~700 KiB on disk, and in RAM the library code exists as a single physical copy shared across all running processes.
 
@@ -20,7 +20,7 @@ This reduces `/bin` from ~3 MiB to ~700 KiB on disk, and in RAM the library code
    ...
    ```
 
-3. Each user program is linked with just `entry.o` (the C runtime `_start`) and its own `.o` file, plus the symbol script. The linker resolves library calls (like `call printf`) to the fixed addresses in `libc_syms.ld` — generating direct `call` instructions with known targets. No function pointers, no indirection.
+3. Each user program is linked with just `entry.o` (the C runtime `_start`) and its own `.o` file, plus the symbol script. The linker resolves library calls (like `call printf`) to the fixed addresses in `libc_syms.ld` -- generating direct `call` instructions with known targets. No function pointers, no indirection.
 
 ### At runtime (kernel)
 
@@ -58,7 +58,7 @@ This happens in `kernel/shlib.c`, called from `sys_exec` after the user binary's
 | | Before | After |
 |---|---|---|
 | `/bin` total | ~3,000 KiB | ~700 KiB |
-| `/lib/libc.so` | — | ~66 KiB |
+| `/lib/libc.so` | -- | ~66 KiB |
 | RAM per process (library) | ~16 KiB (private copy) | ~4 KiB (data only; text shared) |
 | 5 processes library RAM | ~80 KiB | ~20 KiB (16 shared + 4x1 data) |
 
@@ -67,14 +67,14 @@ A trivial program like `echo` goes from ~16 KiB of text to ~186 bytes.
 ## Adding new library functions
 
 1. Add the function to `user/ulib.c` (or `stdio.c`, `usys.S`, etc.) and declare it in `user/ulib.h`
-2. Rebuild — `make` regenerates `libc.so` and `libc_syms.ld` automatically
+2. Rebuild -- `make` regenerates `libc.so` and `libc_syms.ld` automatically
 3. All programs pick up the new symbol on their next link
 
 The symbol table is regenerated from scratch on every build, so there's no manual table to maintain.
 
 ## Limitations
 
-- **Fixed address**: the library is always at VA `0x300000`. No ASLR, no relocation. Programs compiled against one build of libc.so expect symbols at specific addresses — if the library changes, programs must be relinked.
+- **Fixed address**: the library is always at VA `0x300000`. No ASLR, no relocation. Programs compiled against one build of libc.so expect symbols at specific addresses -- if the library changes, programs must be relinked.
 
 - **Single library**: there's currently only one shared library. Additional shared libraries (e.g., a separate `libnet.so`) would need their own fixed VA range and a second symbol script.
 

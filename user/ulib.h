@@ -83,6 +83,7 @@ int   dup2(int oldfd, int newfd);
 int   readraw(void);
 int   readraw_nb(void);  /* non-blocking: -1 if no input, else byte */
 int   setfgpid(int pid); /* claim PID as foreground for terminal signals */
+int   settty(int pid);   /* set tty_pid on fd 0's socket for Ctrl-C */
 int   audioflush(void);  /* drop everything in flight on /dev/audio */
 
 /* ---- TCP socket API (BSD-ish) ---- *
@@ -114,11 +115,12 @@ struct ps_entry {
     int    ppid;
     int    state;
     uint32 sz;
+    uint32 cpu_ticks;
     char   name[16];
 };
 int   ps(struct ps_entry *out, int max);  /* returns count, -1 on error */
 
-/* Filesystem statistics — populated by statfs(). */
+/* Filesystem statistics -- populated by statfs(). */
 struct statfs {
     uint32 bsize;          /* fs block size in bytes */
     uint32 blocks;         /* total fs blocks */
@@ -128,12 +130,12 @@ struct statfs {
 };
 int   statfs(struct statfs *st);
 
-/* Memory usage snapshot — populated by meminfo(). */
+/* Memory usage snapshot -- populated by meminfo(). */
 struct meminfo {
     uint32 total;           /* total physical RAM (bytes) */
     uint32 free;            /* free pages × PAGE_SIZE */
     /* Kernel static (below first free page): */
-    uint32 kern_reserved;   /* 0x00000..0x100000: IVT, BIOS, VGA, ROMs —
+    uint32 kern_reserved;   /* 0x00000..0x100000: IVT, BIOS, VGA, ROMs --
                                address space the PC architecture reserves
                                below the kernel load point; not all of it
                                is real RAM */

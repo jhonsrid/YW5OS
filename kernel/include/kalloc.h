@@ -11,7 +11,7 @@
 
 /* kinit seeds the page allocator's free list with pages from the
  * first page after the kernel image up to `phys_top` (exclusive).
- * `phys_top` may be less than PHYSTOP on a small machine — on the
+ * `phys_top` may be less than PHYSTOP on a small machine -- on the
  * disk-image / 86Box path we don't yet call int 15h E820h so
  * kernel_main passes in a conservative cap derived from the user's
  * machine config. Pass PHYSTOP for "use all of the 32 MiB window". */

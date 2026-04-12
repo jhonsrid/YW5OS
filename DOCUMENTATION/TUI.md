@@ -23,7 +23,7 @@ int main() {
 }
 ```
 
-Programs using the TUI library link against libc.so like all other user programs — no extra build steps.
+Programs using the TUI library link against libc.so like all other user programs -- no extra build steps.
 
 ## Setup / Teardown
 

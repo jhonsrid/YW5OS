@@ -19,7 +19,7 @@ _start:
     call    environ_init
     call    stdio_init
 
-    /* main(argc, argv) — argc and argv are already on the stack at
+    /* main(argc, argv) -- argc and argv are already on the stack at
        offsets 4 and 8 from our entry esp. We didn't push anything, so
        (esp+4)/(esp+8) still hold them. Push them as cdecl args. */
     movl    8(%esp), %eax        /* argv */

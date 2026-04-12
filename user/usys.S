@@ -79,6 +79,7 @@ SYSCALL5(_rlog,     55)
 SYSCALL5(klog_dump, 56)
 SYSCALL5(statfs,    57)
 SYSCALL5(meminfo,   58)
+SYSCALL5(settty,    59)
 SYSCALL5(_kernel_signal, 29)
 SYSCALL5(sigreturn,30)
 

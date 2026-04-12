@@ -173,7 +173,7 @@ void bootmain(void)
        stashed the BIOS drive number and the int 0x12 / int 0x15
        memory size results in its own .data while we still had real
        mode; copy them all across along with our magic. The card is
-       left in BIOS text mode 3 — no framebuffer fields to populate. */
+       left in BIOS text mode 3 -- no framebuffer fields to populate. */
     extern volatile uint32 boot_drive;
     extern volatile uint32 bios_mem_lower;
     extern volatile uint32 bios_mem_upper;
@@ -199,7 +199,7 @@ void bootmain(void)
 
 bad:
     /* If we ever get here, sit and spin. boot2.S has already lost
-       the BIOS, so we can't print to the screen — leave it to a
+       the BIOS, so we can't print to the screen -- leave it to a
        human-with-a-debugger to figure out. */
     for (;;)
         __asm__ volatile("hlt");

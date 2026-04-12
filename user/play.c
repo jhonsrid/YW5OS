@@ -64,7 +64,7 @@ static unsigned int byte_rate;
 static int          paused;
 static int          quit;
 
-/* Resample state — only used when in_rate != OUT_RATE. Has to be
+/* Resample state -- only used when in_rate != OUT_RATE. Has to be
  * resettable on seek so we don't carry stale fractional offsets
  * across the discontinuity. */
 static unsigned int rs_step;
@@ -84,7 +84,7 @@ static void fmt_mmss(unsigned int sec, char *out)
     sprintf(out, "%d:%02d", sec / 60, sec % 60);
 }
 
-/* Repaint the status line in place — only when something visible has
+/* Repaint the status line in place -- only when something visible has
  * changed since the last call (either the elapsed second ticked over
  * or the paused state flipped). The output loop runs ~45 times per
  * second; without this guard the line was being redrawn every chunk
@@ -292,7 +292,7 @@ int main(int argc, char **argv)
 
     int in_rate = hdr.sample_rate;
     unsigned int total_sec = data_size / byte_rate;
-    printf("play: %s — %dHz 16-bit stereo, %d:%02d\n",
+    printf("play: %s -- %dHz 16-bit stereo, %d:%02d\n",
            argv[1], in_rate, total_sec / 60, total_sec % 60);
     printf("controls: space=pause  f=fwd 10s  b=back 10s  q=quit\n");
 

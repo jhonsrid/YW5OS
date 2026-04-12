@@ -238,7 +238,7 @@ static int raw_peek(void)
        non-blocking. If the ESC was part of a sequence, the rest
        of the bytes should already be in the TCP buffer. */
     usleep(5000);
-    /* Fall back to blocking read — telnet sequences arrive together. */
+    /* Fall back to blocking read -- telnet sequences arrive together. */
     return -1;
 }
 

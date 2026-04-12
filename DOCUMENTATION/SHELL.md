@@ -19,8 +19,8 @@ Pipes (`echo hello | cat`), output redirection (`echo test > file`), append (`ec
 Filenames or arguments containing spaces or other shell metacharacters can be passed using POSIX-style quoting:
 
 ```sh
-$ cat '/host/My Documents/notes.txt'           # single quotes — fully literal
-$ cat "/host/some path/file with spaces.txt"   # double quotes — \<char> escapes work inside
+$ cat '/host/My Documents/notes.txt'           # single quotes -- fully literal
+$ cat "/host/some path/file with spaces.txt"   # double quotes -- \<char> escapes work inside
 $ cat /host/some\ path/file\ with\ spaces.txt  # backslash escapes one char at a time
 $ rm 'foo & bar.txt'                            # & inside quotes is not background
 $ echo data > 'output with spaces.txt'          # works for redirection targets too

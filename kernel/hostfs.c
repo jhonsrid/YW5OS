@@ -47,7 +47,7 @@
 
 #define HFS_NFILES       16
 #define HFS_PAGE_SIZE    64         /* dirents cached per page */
-#define HFS_NAMELEN      (DIRSIZ + 1) /* 30 chars + NUL terminator —
+#define HFS_NAMELEN      (DIRSIZ + 1) /* 30 chars + NUL terminator --
                                          struct dirent on the YW5OS fs
                                          caps at DIRSIZ=30, and we keep
                                          one extra slot here purely for
@@ -123,7 +123,7 @@ static void hostfs_unlock(void)
 }
 
 /* Tear down the persistent connection. Called on any transport
- * error so the next op reconnects fresh — otherwise a half-consumed
+ * error so the next op reconnects fresh -- otherwise a half-consumed
  * reply (e.g. left behind by a process killed mid-read) corrupts
  * every subsequent request. Lock must be held by the caller. */
 static void hostfs_drop_conn(void)
@@ -240,7 +240,7 @@ static int recv_reply(int expected_tag, void *payload, int payload_max)
 
     int plen = (int)len - 8;
     if (plen > payload_max)
-        return -1;              /* protocol bug — too big — drop client side */
+        return -1;              /* protocol bug -- too big -- drop client side */
     if (plen > 0 && payload)
         memmove(payload, rxbuf + 8, plen);
     return plen;
@@ -598,7 +598,7 @@ int hostfs_read(int rfd, char *dst, uint32 *poff, int n)
             /* If `idx` falls outside the cached page, refetch from
                the server starting at `idx`. Handles both forward
                sequential reads (the common case) and the seek-back
-               case (idx < page_start) — for the latter we just ask
+               case (idx < page_start) -- for the latter we just ask
                the server for a fresh page anchored at idx. */
             if (idx < rf->page_start ||
                 idx >= rf->page_start + rf->page_count) {
@@ -650,7 +650,7 @@ int hostfs_read(int rfd, char *dst, uint32 *poff, int n)
 
 int hostfs_write(int rfd, const char *src, uint32 *poff, int n)
 {
-    /* Write path is stubbed for v1 — server is read-only. */
+    /* Write path is stubbed for v1 -- server is read-only. */
     (void)rfd; (void)src; (void)poff; (void)n;
     return -1;
 }

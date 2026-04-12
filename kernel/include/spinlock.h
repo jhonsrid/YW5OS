@@ -3,7 +3,7 @@
 #include "types.h"
 
 /*
- * Spinlock — on this single-core kernel, just disables/enables
+ * Spinlock -- on this single-core kernel, just disables/enables
  * interrupts. No actual spinning needed (no other core to spin
  * against).
  */

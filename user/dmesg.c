@@ -12,66 +12,41 @@
 
 #define MAX_ENTRIES 128
 
-/* Days in each month for non-leap years. */
-static const int mdays[12] = { 31,28,31,30,31,30,31,31,30,31,30,31 };
-
-static int is_leap(int y)
+static void fmt_stamp(uint32 epoch, char *out, int tz_offset)
 {
-    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
-}
-
-/* Format an epoch (seconds since 1970-01-01 UTC) as YYMMDDHHMMSS.
- * Avoids depending on libc time conversion which would pull in
- * the full localtime machinery. */
-static void fmt_stamp(uint32 epoch, char *out)
-{
-    uint32 days = epoch / 86400;
-    uint32 secs = epoch % 86400;
-
-    int hour = secs / 3600;
-    int min  = (secs % 3600) / 60;
-    int sec  =  secs % 60;
-
-    int year = 1970;
-    while (1) {
-        int dpy = is_leap(year) ? 366 : 365;
-        if ((int)days < dpy) break;
-        days -= dpy;
-        year++;
-    }
-    int month = 0;
-    while (month < 12) {
-        int dim = mdays[month];
-        if (month == 1 && is_leap(year)) dim = 29;
-        if ((int)days < dim) break;
-        days -= dim;
-        month++;
-    }
-    int day = (int)days + 1;
-    int yy  = year % 100;
-
-    /* YYMMDDHHMMSS */
-    sprintf(out, "%02d%02d%02d%02d%02d%02d",
-            yy, month + 1, day, hour, min, sec);
+    long local = (long)epoch + tz_offset * 3600;
+    if (local < 0) local = 0;
+    int secs = (int)(local % 86400);
+    sprintf(out, "%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60);
 }
 
 int main(int argc, char **argv)
 {
     const char *filter = (argc >= 2) ? argv[1] : NULL;
 
-    struct klog_entry buf[MAX_ENTRIES];
+    /* TZ env var: offset from UTC in hours (e.g. TZ=10 for AEST) */
+    int tz_offset = 0;
+    char *tzenv = getenv("TZ");
+    if (tzenv) tz_offset = atoi(tzenv);
+
+    struct klog_entry *buf = malloc(MAX_ENTRIES * sizeof(*buf));
+    if (!buf) {
+        printf("dmesg: out of memory\n");
+        exit(1);
+    }
     int n = klog_dump(buf, MAX_ENTRIES);
     if (n < 0) {
         printf("dmesg: klog_dump failed\n");
         exit(1);
     }
 
-    char stamp[16];
+    char stamp[24];
     for (int i = 0; i < n; i++) {
         if (filter && strcmp(buf[i].tag, filter) != 0)
             continue;
-        fmt_stamp(buf[i].epoch, stamp);
+        fmt_stamp(buf[i].epoch, stamp, tz_offset);
         printf("%s [%s] %s\n", stamp, buf[i].tag, buf[i].msg);
     }
+    free(buf);
     return 0;
 }

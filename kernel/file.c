@@ -50,7 +50,7 @@ void fileclose(struct file *f)
     if (f->ref > 0)
         return;
 
-    /* Last reference — clean up */
+    /* Last reference -- clean up */
     struct file ff = *f;
     f->ref = 0;
     f->type = FD_NONE;

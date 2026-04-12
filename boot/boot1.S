@@ -7,10 +7,10 @@
  * Job: load boot2 (32 sectors starting at LBA 1) to 0x7E00, then
  * far-jump to it. Two read paths:
  *
- *   1. LBA (int 13h AH=42h) — probed first, fast, used by modern
+ *   1. LBA (int 13h AH=42h) -- probed first, fast, used by modern
  *      BIOSes, QEMU, and most 86Box Pentium-era machines.
  *
- *   2. CHS fallback (int 13h AH=02h) — one sector at a time with
+ *   2. CHS fallback (int 13h AH=02h) -- one sector at a time with
  *      LBA→CHS conversion using geometry from AH=08h. Works on
  *      486-era BIOSes that lack EDD (Extended Disk Drive) support.
  */
@@ -59,7 +59,7 @@ _start:
      * 486-era BIOSes don't implement reliably for hard disks.
      */
 chs_fallback:
-    /* Reset the disk system — some 486-era BIOSes need this after
+    /* Reset the disk system -- some 486-era BIOSes need this after
        a failed AH=41h LBA probe, or simply before the first CHS
        read, to put the controller in a known state. */
     xorw    %ax, %ax            /* AH=00h: Reset Disk System */
@@ -94,11 +94,11 @@ chs_loop:
     divw    nheads              /* AX = cylinder, DX = head */
     movb    %al, %ch            /* CH = cylinder low 8 bits */
     movb    %dl, %dh            /* DH = head */
-    /* CL bits 7:6 = cylinder bits 9:8 — zero for our <1024 disk */
+    /* CL bits 7:6 = cylinder bits 9:8 -- zero for our <1024 disk */
 
     movb    $3, retries           /* 3 attempts per sector */
 retry:
-    movw    buf_ptr, %bx         /* reload BX every iteration —
+    movw    buf_ptr, %bx         /* reload BX every iteration --
                                     some BIOSes clobber it */
     movb    $0x02, %ah          /* AH=02h: Read Sectors */
     movb    $1, %al             /* 1 sector */
@@ -118,7 +118,7 @@ read_ok:
     decw    remaining
     jnz     chs_loop
 
-    /* Done — hand off to boot2. */
+    /* Done -- hand off to boot2. */
     movb    drive, %dl
     ljmp    $0x0000, $0x7E00
 

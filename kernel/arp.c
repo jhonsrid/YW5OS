@@ -45,13 +45,13 @@ static void arp_learn(uint32 ip, const mac_t mac)
             return;
         }
     }
-    /* Cache full — silently drop. A real implementation would
+    /* Cache full -- silently drop. A real implementation would
      * evict LRU; we have 16 slots so this is unlikely to matter. */
 }
 
 int arp_resolve(uint32 ip, mac_t out)
 {
-    /* Limited broadcast destination — no ARP needed, the link
+    /* Limited broadcast destination -- no ARP needed, the link
      * always accepts ff:ff:ff:ff:ff:ff. DHCP DISCOVER and the like
      * use this. */
     if (ip == 0xFFFFFFFFu) {
@@ -105,7 +105,7 @@ void arp_input(struct pbuf *p)
     uint32 sender_ip = ntohl(a->sender_ip);
     uint32 target_ip = ntohl(a->target_ip);
 
-    /* Learn the sender unconditionally — saves us a request later. */
+    /* Learn the sender unconditionally -- saves us a request later. */
     arp_learn(sender_ip, a->sender_mac);
 
     if (ntohs(a->oper) != ARP_OP_REQUEST)

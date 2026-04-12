@@ -45,13 +45,13 @@ Done.
 ```
 
 The filesystem contains everything TCC needs at boot:
-- `/bin/tcc` — TCC compiler (233 KB)
-- `/lib/crt1.o` — C runtime startup (`_start` → `main` → `exit`)
-- `/lib/crti.o`, `/lib/crtn.o` — init/fini stubs
-- `/lib/libc.a` — yw5os C library (printf, malloc, file I/O, syscalls)
-- `/lib/libtcc1.a` — TCC runtime support library
-- `/include/` — Standard C headers (stdio.h, stdlib.h, string.h, etc.)
-- `/include/sys/` — System headers (stat.h, types.h, mman.h, etc.)
+- `/bin/tcc` -- TCC compiler (233 KB)
+- `/lib/crt1.o` -- C runtime startup (`_start` → `main` → `exit`)
+- `/lib/crti.o`, `/lib/crtn.o` -- init/fini stubs
+- `/lib/libc.a` -- yw5os C library (printf, malloc, file I/O, syscalls)
+- `/lib/libtcc1.a` -- TCC runtime support library
+- `/include/` -- Standard C headers (stdio.h, stdlib.h, string.h, etc.)
+- `/include/sys/` -- System headers (stat.h, types.h, mman.h, etc.)
 
 ## TCC patches applied (i386)
 

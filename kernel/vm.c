@@ -40,7 +40,7 @@ static inline void lcr3(uint32 v)
 /* Static page tables for the kernel higher-half mapping. Each table
  * covers 4 MiB; PHYSTOP / 4 MiB = 8 tables for 32 MiB. Using 4 KiB
  * pages (not PSE 4 MiB pages) so we work on any CPU from the 386
- * onward — the 486 doesn't have CR4 and can't do PSE at all. */
+ * onward -- the 486 doesn't have CR4 and can't do PSE at all. */
 #define KPGTAB_COUNT (PHYSTOP / 0x400000)       /* 8 for 32 MiB */
 static pte_t __attribute__((aligned(4096)))
     kpgtabs[KPGTAB_COUNT][1024];
@@ -164,7 +164,7 @@ void switchuvm(struct proc *p)
     if (p == 0) {
         /* Scheduler is between processes. Drop CR3 to the kernel
          * master pgdir so we don't keep pointing at whatever proc
-         * ran last — that proc might be a zombie whose pgdir page
+         * ran last -- that proc might be a zombie whose pgdir page
          * gets freed by the next wait() and reused by kalloc, at
          * which point any kernel access from this CPU faults. The
          * master pgdir is static .bss and can never be freed. */
@@ -201,7 +201,7 @@ static int is_kalloc_pa(uint32 pa)
     if (heap_start_pa == 0)
         heap_start_pa = PGROUNDUP((uint32)__end) - KERNBASE;
     if (shlib_is_shared_pa(pa))
-        return 0;   /* shared library text — never free */
+        return 0;   /* shared library text -- never free */
     return (pa >= 0x1000 && pa < 0xA0000) ||
            (pa >= heap_start_pa && pa < PHYSTOP);
 }

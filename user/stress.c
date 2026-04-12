@@ -18,9 +18,9 @@
  *   - Tight cheap syscalls (getpid, uptime_us)
  *   - sbrk grow + shrink via malloc/free
  *   - usleep with a varying short interval
- *   - OPL3 register write (silent — harmless volume register)
+ *   - OPL3 register write (silent -- harmless volume register)
  *   - Periodic fork that immediately exits, parent waits
- *   - Periodic kill(getpid(), 0) — no-op signal path exercise
+ *   - Periodic kill(getpid(), 0) -- no-op signal path exercise
  *   - Periodic pipe create + close
  *   - Periodic meminfo snapshot for leak detection
  *
@@ -50,7 +50,10 @@ int main(int argc, char **argv)
     unsigned int seed = (unsigned int)pid * 1103515245u
                         + (unsigned int)uptime_us();
 
-    /* Snapshot initial free memory for leak detection. */
+    /* Warm up the malloc heap before snapshotting free memory,
+       so the initial sbrk growth doesn't show as a false leak. */
+    free(malloc(64));
+
     struct meminfo mi_start;
     int have_meminfo = (meminfo(&mi_start) == 0);
     uint32 free_start = have_meminfo ? mi_start.free : 0;
@@ -84,7 +87,7 @@ int main(int argc, char **argv)
             free(buf);
         }
 
-        /* OPL3 write — register 0x40 is operator 0's total level.
+        /* OPL3 write -- register 0x40 is operator 0's total level.
            Writing to it without a key-on is silent. */
         opl3(0x40, (iter & 0x3F) << 1);
 
@@ -106,7 +109,7 @@ int main(int argc, char **argv)
             }
         }
 
-        /* Periodic pipe create + close — exercises kalloc/kfree for
+        /* Periodic pipe create + close -- exercises kalloc/kfree for
            the pipe page and the file table alloc/dealloc path. */
         if ((iter & 0x3F) == 0) {
             int pfd[2];

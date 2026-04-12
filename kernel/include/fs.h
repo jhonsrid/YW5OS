@@ -62,7 +62,7 @@ typedef uint32_t uint32;
 /* Block containing bit for block b */
 #define BBLOCK(b, sb) ((b) / BPB + (sb).bmapstart)
 
-/* Superblock — always at block 1 */
+/* Superblock -- always at block 1 */
 struct superblock {
     uint32 magic;
     uint32 size;        /* Total blocks in filesystem */
@@ -80,7 +80,7 @@ struct superblock {
 #define PERM_X  0x1     /* Execute */
 #define MODE_RWXALL 0x1FF  /* rwxrwxrwx (9 bits, we only check owner bits) */
 
-/* On-disk inode — 64 bytes */
+/* On-disk inode -- 64 bytes */
 struct dinode {
     uint16 type;
     uint16 major;
@@ -90,7 +90,7 @@ struct dinode {
     uint32 addrs[NDIRECT + 2];  /* direct, indirect, double-indirect */
 };
 
-/* Directory entry — 32 bytes */
+/* Directory entry -- 32 bytes */
 struct dirent {
     uint16 inum;
     char name[DIRSIZ];
@@ -109,7 +109,7 @@ struct inode {
     uint16 major;
     uint16 mode;
     uint16 nlink;
-    uint16 minor;       /* Not stored on disk — only used for T_DEVICE at runtime */
+    uint16 minor;       /* Not stored on disk -- only used for T_DEVICE at runtime */
     uint32 size;
     uint32 addrs[NDIRECT + 2];  /* direct, indirect, double-indirect */
 };

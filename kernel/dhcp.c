@@ -13,7 +13,7 @@
  * dhcp_input() is called from udp_input() for any packet arriving
  * on UDP port 68 and advances the state machine.
  *
- * No lease renewal yet — once BOUND we keep the address forever.
+ * No lease renewal yet -- once BOUND we keep the address forever.
  * No NAK handling, no DECLINE, no fallback to a different OFFER.
  * Single magic xid, no random source.
  */
@@ -48,7 +48,7 @@
 
 #define DHCP_MAGIC    0x63825363u
 
-/* BOOTP-derived header — fixed 240 bytes (236 BOOTP + 4 magic). */
+/* BOOTP-derived header -- fixed 240 bytes (236 BOOTP + 4 magic). */
 struct dhcp_hdr {
     uint8  op;            /* 1 = boot request, 2 = boot reply */
     uint8  htype;         /* 1 = ethernet                     */
@@ -58,7 +58,7 @@ struct dhcp_hdr {
     uint16 secs;
     uint16 flags;         /* 0x8000 = ask for broadcast reply */
     uint32 ciaddr;
-    uint32 yiaddr;        /* "your" IP — server's offer       */
+    uint32 yiaddr;        /* "your" IP -- server's offer       */
     uint32 siaddr;
     uint32 giaddr;
     uint8  chaddr[16];    /* MAC + zero pad                   */

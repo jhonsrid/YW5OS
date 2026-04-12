@@ -7,7 +7,7 @@
  *
  * Steps:
  *   1. Stash eax/ebx in registers that survive everything below
- *      (ebp = magic, esi = info — both untouched by `rep stosb`).
+ *      (ebp = magic, esi = info -- both untouched by `rep stosb`).
  *   2. Build a bootstrap page directory using two 4 MiB PSE entries:
  *        PDE[0]   -> PA 0  (identity, so the next instructions still run)
  *        PDE[768] -> PA 0  (KERNBASE virtual mapping)
@@ -31,7 +31,7 @@
  *   4:  flags            } basic
  *   8:  checksum         }
  *  12:  header_addr      }
- *  16:  load_addr        } only consulted if bit 16 set — we leave them 0
+ *  16:  load_addr        } only consulted if bit 16 set -- we leave them 0
  *  20:  load_end_addr    }
  *  24:  bss_end_addr     }
  *  28:  entry_addr       }
@@ -58,7 +58,7 @@
 /* ---------- Bootstrap page table + directory ----------
  *
  * Maps the first 4 MiB using 4 KiB pages (no PSE) so we boot on
- * any CPU from the 386 onward — the 486 doesn't have CR4 and
+ * any CPU from the 386 onward -- the 486 doesn't have CR4 and
  * would #UD on the movl %cr4 that PSE requires. Both the identity
  * map (PDE[0]) and the higher-half map (PDE[768]) point to the
  * same page table.
@@ -104,7 +104,7 @@ entry:
     movl    %ebx, %esi                /* esi = mb info  */
 
     /* CR3 = physical address of entry_pgdir.
-       No CR4.PSE — we use 4 KiB page tables so this works on 486. */
+       No CR4.PSE -- we use 4 KiB page tables so this works on 486. */
     movl    $(entry_pgdir - KERNBASE), %eax
     movl    %eax, %cr3
 

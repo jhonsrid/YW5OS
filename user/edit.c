@@ -986,7 +986,7 @@ int main(int argc, char **argv)
             break;
         }
 
-        /* Shortcuts — all need full redraw. */
+        /* Shortcuts -- all need full redraw. */
         case TUI_KEY_CTRL_Q:
             handle_menu(ID_EXIT);
             dirty_all();

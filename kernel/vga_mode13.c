@@ -207,7 +207,7 @@ static void indexed_write_range(uint16 index_port, uint16 data_port,
  * 0x3C0; an internal flip-flop alternates between them. We reset
  * the flip-flop to "index" by reading port 0x3DA, then write index
  * then data alternately. To re-enable video output at the end, we
- * write 0x20 to the index port — that sets the "Palette Address
+ * write 0x20 to the index port -- that sets the "Palette Address
  * Source" bit which routes the AC palette back to the DAC. */
 static void ac_write_table(const uint8 t[][2], int n)
 {
@@ -305,7 +305,7 @@ void vga_save_text_state(void)
     indexed_read_range(VGA_GC_INDEX, VGA_GC_DATA,
                        0, vga_text_state.gc,   VGA_NUM_GC_REGS);
 
-    /* AC has its own protocol — flip-flop reset per access, and
+    /* AC has its own protocol -- flip-flop reset per access, and
        bit 5 of the index byte must stay set during reads to keep
        video output on. Can't share with indexed_read_range. */
     for (int i = 0; i < VGA_NUM_AC_REGS; i++) {
@@ -376,11 +376,13 @@ void vga_exit_mode13_to_text3(void)
     for (int i = 0; i < VGA_DAC_ENTRIES * 3; i++)
         outb(VGA_DAC_DATA, vga_text_state.dac[i]);
 
-    /* Restore the visible text buffer from the snapshot taken in
-       vga_enter_mode13. The hardware cursor position is already
-       correct from the CRTC restore above (and we use a software
-       cursor in vga_text.c that gets redrawn on the next printf). */
+    /* Restore the visible text buffer from the snapshot. */
     memcpy((void *)0xC00B8000u, vga_text_buf_save, VGA_TEXT_BUF_BYTES);
+
+    /* Clear the screen so the next console output starts fresh.
+       This also resyncs vga_text.c's internal cursor position. */
+    extern void vga_text_clear(void);
+    vga_text_clear();
 }
 
 void vga_palette_setup_332(void)

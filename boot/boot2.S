@@ -21,7 +21,7 @@
  *
  * The video card is left in BIOS-default text mode 3 (80x25 colour
  * text, character buffer at physical 0xB8000). The kernel uses that
- * as its console — see kernel/vga_text.c. Graphics applications
+ * as its console -- see kernel/vga_text.c. Graphics applications
  * switch the card into VGA Mode X via direct register programming
  * from kernel/vga_modex.c at runtime; we don't touch video here.
  */
@@ -116,7 +116,7 @@ start32:
     movw    %ax, %fs
     movw    %ax, %gs
 
-    /* Stack just below boot1/boot2 — well clear of the kernel ELF
+    /* Stack just below boot1/boot2 -- well clear of the kernel ELF
        loaded at 0x100000+, of the boot_info struct at 0x9000, and
        of bootmain's own scratch buffer at 0x10000. */
     movl    $0x7000, %esp

@@ -10,7 +10,7 @@ struct inode;
 #define NPROC      16
 #define KSTACKSIZE 4096
 
-/* User virtual address space base — must match user/user.ld */
+/* User virtual address space base -- must match user/user.ld */
 #define USER_BASE  0x00400000u
 
 enum procstate { UNUSED, EMBRYO, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
@@ -64,6 +64,8 @@ struct proc {
     char              cwd_remote[256]; /* if non-empty, current dir is on
                                           /host (the inode `cwd` is then
                                           held at root just for safety) */
+    uint32            cpu_ticks;       /* timer ticks while RUNNING     */
+    uint32            sleep_until;    /* tick deadline for usleep       */
     char              name[16];        /* basename of last exec'd image */
     int               fb_mapped;       /* set by sys_fbmap when this
                                           process has put the card in
@@ -90,6 +92,7 @@ int   wait_nohang(int *status);
 
 void  sleep(void *chan);
 void  wakeup(void *chan);
+void  timer_wake_sleepers(void);
 
 int   sendsig(int pid, int sig);
 sighandler_t proc_signal(int sig, sighandler_t handler);
@@ -97,7 +100,7 @@ void  check_signals(void);
 void  sigreturn(void);
 
 /* Release any Mode X mapping `p` holds, dropping the card back to
- * BIOS text mode 3. Idempotent — safe when fb_mapped is clear. */
+ * BIOS text mode 3. Idempotent -- safe when fb_mapped is clear. */
 void  proc_release_fb(struct proc *p);
 void  proc_mem_usage(uint32 *out_user, uint32 *out_nkstacks);
 
@@ -108,6 +111,7 @@ struct ps_entry {
     int    ppid;
     int    state;       /* enum procstate value */
     uint32 sz;
+    uint32 cpu_ticks;   /* timer ticks spent running */
     char   name[16];
 };
 

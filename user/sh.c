@@ -24,7 +24,7 @@ static int last_status;  /* Exit status of last command ($?) */
  *
  * Each entry tracks one shell-launched background pipeline. We don't
  * have process groups, so a "job" here is a single pid (the head of
- * the pipeline) — pipelines run in background as a unit because the
+ * the pipeline) -- pipelines run in background as a unit because the
  * shell forks one helper that internally waits on both halves before
  * returning, but in practice the shell itself only knows about the
  * top-level pid. Good enough for the bg/fg/jobs UX.
@@ -40,6 +40,7 @@ typedef struct {
 
 static job_t jobs_tbl[MAXJOBS];
 static int   next_job_id = 1;
+static int   interactive;   /* 1 = VGA console, 0 = socket/pipe */
 
 static int jobs_add(int pid, const char *cmd)
 {
@@ -119,47 +120,128 @@ static void hist_add(const char *cmd)
 }
 
 /*
- * readline_cooked - Line-buffered read from fd 0 for non-tty input
- *                   (scripts piped to stdin, or a socket from telnetd).
- *                   Strips \r so telnet/nc CRLF arrives as plain lines.
- *                   No history, no echo (the peer's terminal handles it).
+ * readline_cooked - Read from fd 0 for telnet/socket sessions.
+ *
+ * The server handles all echo (IAC WILL ECHO is sent at connect).
+ * The client is in character-at-a-time mode, sending each keystroke
+ * immediately. Enter sends CR (0x0D), possibly followed by NUL or LF.
  */
+
+/* Redraw the current prompt + buffer from the start of the line. */
+static void cooked_redraw(const char *prompt, const char *buf, int pos)
+{
+    write(1, "\r", 1);
+    write(1, prompt, strlen(prompt));
+    write(1, buf, pos);
+    write(1, "\x1b[K", 3);
+}
+
 static char *
 readline_cooked(char *buf, int max)
 {
     int pos = 0;
+    int hist_pos = hist_count;
+    char saved[MAXLINE] = {0};
+    int saved_valid = 0;
+
+    buf[0] = 0;
+
+    char prompt[16];
+    strcpy(prompt, "$ ");
+
     for (;;) {
         char c;
         int n = read(0, &c, 1);
-        if (n <= 0) {
+        if (n < 0) return NULL;
+        if (n == 0) {
             if (pos == 0) return NULL;
             buf[pos] = 0;
             return buf;
         }
-        if (c == '\r')
+
+        if (c == 0)             /* NUL (telnet CR+NUL pair) */
             continue;
-        if (c == '\n') {
+        /* CR or LF = submit line. Don't try to read ahead for a
+           trailing LF/NUL -- it may not arrive, and blocking would
+           eat the next real keystroke. Any trailing NUL or LF that
+           arrives later is harmlessly skipped above or produces an
+           empty line that the shell ignores. */
+        if (c == '\r' || c == '\n') {
+            write(1, "\r\n", 2);
             buf[pos] = 0;
             return buf;
         }
-        if (c == 3) {           /* Ctrl-C */
-            write(1, "^C\n", 3);
-            kill(getpid(), SIGINT);
+        if (c == 3) {           /* Ctrl-C (raw TCP fallback) */
             pos = 0;
+            buf[0] = 0;
+            write(1, "^C\r\n", 4);
+            cooked_redraw(prompt, buf, pos);
             continue;
         }
-        if (c == 4) {           /* Ctrl-D / EOT */
-            if (pos == 0)
-                return NULL;    /* empty line → EOF, shell exits */
-            buf[pos] = 0;       /* non-empty → submit current line */
+        if (c == 4) {           /* Ctrl-D */
+            if (pos == 0) return NULL;
+            buf[pos] = 0;
             return buf;
         }
-        if (c == '\b' || c == 0x7F) {
-            if (pos > 0) pos--;
+        if (c == 21) {          /* Ctrl-U: kill line */
+            pos = 0;
+            buf[0] = 0;
+            cooked_redraw(prompt, buf, pos);
             continue;
         }
-        if (pos < max - 1)
+        if (c == '\b' || c == 0x7F) {
+            if (pos > 0) {
+                pos--;
+                buf[pos] = 0;
+                write(1, "\b \b", 3);
+            }
+            continue;
+        }
+        if (c == 0x1B) {        /* ESC -- arrow key sequence */
+            char c2;
+            if (read(0, &c2, 1) != 1 || c2 != '[') continue;
+            char c3;
+            if (read(0, &c3, 1) != 1) continue;
+
+            if (c3 == 'A') {    /* Up arrow */
+                if (hist_pos <= 0 || hist_pos <= hist_count - HISTSIZE)
+                    continue;
+                if (hist_pos == hist_count && !saved_valid) {
+                    buf[pos] = 0;
+                    strcpy(saved, buf);
+                    saved_valid = 1;
+                }
+                hist_pos--;
+                strcpy(buf, history[hist_pos % HISTSIZE]);
+                pos = strlen(buf);
+                cooked_redraw(prompt, buf, pos);
+                continue;
+            }
+            if (c3 == 'B') {    /* Down arrow */
+                if (hist_pos >= hist_count) continue;
+                hist_pos++;
+                if (hist_pos == hist_count) {
+                    if (saved_valid) {
+                        strcpy(buf, saved);
+                        saved_valid = 0;
+                    } else {
+                        buf[0] = 0;
+                    }
+                } else {
+                    strcpy(buf, history[hist_pos % HISTSIZE]);
+                }
+                pos = strlen(buf);
+                cooked_redraw(prompt, buf, pos);
+                continue;
+            }
+            continue;
+        }
+
+        /* Printable character -- echo and append. */
+        if (c >= 32 && c < 127 && pos < max - 1) {
             buf[pos++] = c;
+            write(1, &c, 1);
+        }
     }
 }
 
@@ -174,7 +256,7 @@ static int is_whitespace(char c);   /* defined further down */
  * or "." if there is no slash) and a leaf prefix, opens the
  * directory, and walks its entries.
  *
- *   - Zero matches: nothing happens (silent — no beep on this tty).
+ *   - Zero matches: nothing happens (silent -- no beep on this tty).
  *   - Exactly one match: the missing tail is appended to `buf` /
  *     echoed to the terminal. Directories get a trailing `/` and
  *     no extra space; files get a trailing space.
@@ -185,7 +267,7 @@ static int is_whitespace(char c);   /* defined further down */
  *
  * The completion target is the *last* whitespace-delimited word,
  * which means TAB completes both command names (when they're at
- * the start of the line — relative names get matched against the
+ * the start of the line -- relative names get matched against the
  * cwd) and arguments. There is no special-casing of /bin/ for
  * commands; if you want to complete `e` to `echo` you'd do it
  * after `cd /bin`. The shell's existing /bin search at exec time
@@ -197,7 +279,7 @@ static int min_int(int a, int b) { return a < b ? a : b; }
 /* Walks `buf[0..pos)` from the beginning, tracking single-/double-
  * quote state and `\<char>` escapes, and returns the offset just
  * past the most recent UNQUOTED whitespace. That's the start of
- * the trailing word the user is currently typing — and unlike a
+ * the trailing word the user is currently typing -- and unlike a
  * naive "scan back to space" it correctly skips over spaces that
  * the user has escaped or quoted (so `cat my\ doc` is a single
  * word starting at the `m`, and `cat 'foo bar` is one word
@@ -293,7 +375,7 @@ static int emit_completion_char(char *buf, int pos, int max,
     }
     /* In single-quoted mode, anything except `'` is literal; we
        can't represent a literal `'` inside single quotes at all,
-       so just give up and emit verbatim — the user will see the
+       so just give up and emit verbatim -- the user will see the
        broken result and can correct it. */
     if (pos + 1 >= max) return -1;
     buf[pos++] = ch;
@@ -525,7 +607,7 @@ readline(char *buf, int max)
             continue;
         }
 
-        if (c == 27) {  /* ESC — start of arrow key sequence */
+        if (c == 27) {  /* ESC -- start of arrow key sequence */
             int c2 = readraw();
             if (c2 != '[') continue;
             int c3 = readraw();
@@ -929,7 +1011,7 @@ runcmd(char *line, int bg)
         return;
     }
 
-    /* No pipe — simple command */
+    /* No pipe -- simple command */
     parse_cmd(line, argv, &argc, &infile, &outfile);
 
     if (argc == 0)
@@ -1006,11 +1088,13 @@ runcmd(char *line, int bg)
            from the keyboard would go to the shell rather than the
            job we just brought forward. The shell will reclaim
            foreground itself on its next readraw. */
-        setfgpid(pid);
+        if (interactive) setfgpid(pid);
+        settty(pid);
         /* Block until the foregrounded job exits, then drop it from
            the table. waitpid loops on wait2 internally so it'll skip
            past any *other* zombies that show up first. */
         waitpid(pid, &last_status, 0);
+        settty(getpid());
         jobs_remove(idx);
         return;
     }
@@ -1094,6 +1178,8 @@ runcmd(char *line, int bg)
     /* Fork and exec */
     int pid = fork();
     if (pid == 0) {
+        /* Restore default SIGINT so Ctrl-C kills the child. */
+        signal(SIGINT, SIG_DFL);
         /* Child: handle redirects */
         if (infile) {
             close(0);
@@ -1150,8 +1236,10 @@ runcmd(char *line, int bg)
                that never read the console wouldn't otherwise be
                reachable from the keyboard at all. The shell will
                reclaim foreground on its next readraw call. */
-            setfgpid(pid);
+            if (interactive) setfgpid(pid);
+            settty(pid);
             wait2(&last_status);
+            settty(getpid());
         }
     } else {
         printf("sh: fork failed\n");
@@ -1186,7 +1274,17 @@ int main(int argc, char **argv)
        a socket (telnetd) or pipe, fstat fails or returns non-T_DEVICE
        and we fall back to a plain line-buffered read loop. */
     struct stat st0;
-    int interactive = (fstat(0, &st0) == 0 && st0.type == T_DEVICE);
+    interactive = (fstat(0, &st0) == 0 && st0.type == T_DEVICE);
+
+    /* Ignore SIGINT so Ctrl-C doesn't kill the shell. Child
+       processes get their own default handler after exec. For
+       telnet, the kernel's tty_pid mechanism delivers SIGINT
+       directly to the foreground child via settty(child_pid). */
+    signal(SIGINT, SIG_IGN);
+
+    /* Ensure the remote terminal shows a cursor. */
+    if (!interactive)
+        write(1, "\x1b[?25h", 6);
 
     for (;;) {
         /* Reap any background jobs that finished while we were
@@ -1194,9 +1292,15 @@ int main(int argc, char **argv)
         jobs_reap();
 
         printf("$ ");
-        if ((interactive ? readline(buf, MAXLINE)
-                         : readline_cooked(buf, MAXLINE)) == NULL)
-            break;
+        char *line = interactive ? readline(buf, MAXLINE)
+                                 : readline_cooked(buf, MAXLINE);
+        if (line == NULL) {
+            /* Signal-interrupted read returns NULL -- print a
+               fresh prompt. Real EOF (Ctrl-D) also returns NULL;
+               the shell restarts via init's loop. */
+            printf("\n");
+            continue;
+        }
         if (buf[0] == 0)
             continue;
 

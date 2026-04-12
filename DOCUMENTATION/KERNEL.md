@@ -171,7 +171,7 @@ Since yw5os is compiled exclusively with clang (`--target=i386-elf`), and the ne
 
 | Feature | 486 status | How yw5os handles it |
 |---|---|---|
-| CR4 register | Does not exist | Never touched — #UD if accessed |
+| CR4 register | Does not exist | Never touched -- #UD if accessed |
 | PSE (4 MiB pages) | Not available | All page tables use 4 KiB pages |
 | CPUID instruction | Not on original 486 | Not used |
 | EDD (LBA disk) | Most 486 BIOSes lack it | MBR auto-detects, falls back to CHS |

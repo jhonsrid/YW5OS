@@ -21,7 +21,7 @@
 #define ICW4_8086 0x01
 #define PIC_EOI   0x20
 
-/* Tiny delay between PIC writes — older hardware needs it. */
+/* Tiny delay between PIC writes -- older hardware needs it. */
 static inline void io_wait(void) { outb(0x80, 0); }
 
 void pic_init(void)

@@ -6,7 +6,7 @@ static const char *monnames[] = {"Jan","Feb","Mar","Apr","May","Jun",
 
 int main(int argc, char **argv)
 {
-    /* date -s EPOCH  — set the clock */
+    /* date -s EPOCH  -- set the clock */
     if (argc >= 3 && strcmp(argv[1], "-s") == 0) {
         unsigned int epoch = (unsigned int)strtoul(argv[2], NULL, 10);
         setclock(epoch);

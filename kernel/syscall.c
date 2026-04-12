@@ -42,7 +42,7 @@ extern int  audioflush(void);
 
 /* True if curproc holds an open fd referring to the local kernel
  * console (a FD_DEVICE with major == CONSOLE). Used to gate syscalls
- * that touch hardware bound to whoever's at the keyboard/screen — a
+ * that touch hardware bound to whoever's at the keyboard/screen -- a
  * remote shell over telnet has only socket fds, so it would silently
  * steal keystrokes or fight over the framebuffer otherwise. */
 static int proc_has_console(void)
@@ -474,7 +474,7 @@ static int sys_pipe(int *fdarray)
 #define MAXARG 16
 
 /* Source-of-bytes abstraction for sys_exec(). The body of exec doesn't
- * care whether the binary lives on the disk fs or under /host — both
+ * care whether the binary lives on the disk fs or under /host -- both
  * cases just need: how big is it, and read N bytes at offset O. */
 struct exec_src {
     int           kind;     /* 0 = disk inode, 1 = hostfs rfd */
@@ -607,7 +607,7 @@ static int resolve_remote_relative(const char *path, char *out, int outsz)
 
 /* Copy a NUL-terminated string from user space into a kernel buffer,
  * stopping at the first NUL, the destination capacity, or the user's
- * allocation boundary — whichever comes first. Always NUL-terminates.
+ * allocation boundary -- whichever comes first. Always NUL-terminates.
  * Returns 0 on success, -1 if `uva` is not a valid user address. */
 static int copy_str_from_user(char *dst, int dstmax, uint32 uva)
 {
@@ -736,7 +736,7 @@ static int sys_exec(const char *path, char **argv)
             goto bad;
     }
 
-    /* All bytes loaded into newpg — release the source. */
+    /* All bytes loaded into newpg -- release the source. */
     if (src.kind == 0) {
         iunlockput(src.ip);
         src.ip = 0;
@@ -751,22 +751,31 @@ static int sys_exec(const char *path, char **argv)
     if (shlib_map(newpg) < 0)
         goto bad;
 
-    /* Two stack pages above the loaded image. */
+    /* Stack pages above the loaded image. */
+    #define EXEC_STACK_PAGES 4
     uint32 stackbase = PGROUNDUP_(end_addr);
-    void *sp1 = kalloc();
-    void *sp2 = kalloc();
-    if (!sp1 || !sp2) {
-        if (sp1) kfree(sp1);
-        if (sp2) kfree(sp2);
-        goto bad;
+    void *stack_pa[EXEC_STACK_PAGES];
+    for (int i = 0; i < EXEC_STACK_PAGES; i++) {
+        stack_pa[i] = kalloc();
+        if (!stack_pa[i]) {
+            for (int j = 0; j < i; j++) kfree(stack_pa[j]);
+            goto bad;
+        }
+        memset(stack_pa[i], 0, 4096);
+        if (mappages(newpg, stackbase + i * 4096, 4096,
+                     V2P(stack_pa[i]), perm) < 0) {
+            for (int j = 0; j <= i; j++) kfree(stack_pa[j]);
+            goto bad;
+        }
     }
-    memset(sp1, 0, 4096);
-    memset(sp2, 0, 4096);
-    if (mappages(newpg, stackbase,        4096, V2P(sp1), perm) < 0) goto bad;
-    if (mappages(newpg, stackbase + 4096, 4096, V2P(sp2), perm) < 0) goto bad;
 
-    uint32 sp     = stackbase + 2 * 4096;
-    uint32 newsz  = end_addr - USER_BASE + 2 * 4096;
+    uint32 sp     = stackbase + EXEC_STACK_PAGES * 4096;
+    uint32 newsz  = end_addr - USER_BASE + EXEC_STACK_PAGES * 4096;
+
+    /* Translate a user VA within the stack to a kernel pointer into
+       the appropriate kalloc'd backing page. */
+    #define STACK_PTR(va) \
+        ((char *)stack_pa[((va) - stackbase) >> 12] + (((va) - stackbase) & 0xFFF))
 
     /* Lay out arg strings + argv pointers on the user stack.
        Build them in the kalloc'd backing pages, then translate to user
@@ -776,69 +785,38 @@ static int sys_exec(const char *path, char **argv)
     for (int i = argc - 1; i >= 0; i--) {
         int len = strlen(kargv[i]) + 1;
         vsp -= len;
-        uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= 4096) ?
-            (char *)sp2 + (phys_off - 4096) :
-            (char *)sp1 + phys_off;
-        memmove(dst, kargv[i], len);
+        memmove(STACK_PTR(vsp), kargv[i], len);
         uargv[i] = vsp;
     }
     vsp &= ~3u;       /* word align */
 
     /* argv[argc] = 0 */
     vsp -= 4;
-    {
-        uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= 4096) ?
-            (char *)sp2 + (phys_off - 4096) :
-            (char *)sp1 + phys_off;
-        *(uint32 *)dst = 0;
-    }
+    *(uint32 *)STACK_PTR(vsp) = 0;
     for (int i = argc - 1; i >= 0; i--) {
         vsp -= 4;
-        uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= 4096) ?
-            (char *)sp2 + (phys_off - 4096) :
-            (char *)sp1 + phys_off;
-        *(uint32 *)dst = uargv[i];
+        *(uint32 *)STACK_PTR(vsp) = uargv[i];
     }
     uint32 argv_addr = vsp;
 
     /*
      * cdecl entry: stack must look like
-     *   [esp+0] = return address (we use 0xFFFFFFFF as sentinel — _start
+     *   [esp+0] = return address (we use 0xFFFFFFFF as sentinel -- _start
      *             never returns)
      *   [esp+4] = argc
      *   [esp+8] = argv
      */
     vsp -= 4;
-    {
-        uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= 4096) ?
-            (char *)sp2 + (phys_off - 4096) :
-            (char *)sp1 + phys_off;
-        *(uint32 *)dst = argv_addr;
-    }
+    *(uint32 *)STACK_PTR(vsp) = argv_addr;
     vsp -= 4;
-    {
-        uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= 4096) ?
-            (char *)sp2 + (phys_off - 4096) :
-            (char *)sp1 + phys_off;
-        *(uint32 *)dst = (uint32)argc;
-    }
+    *(uint32 *)STACK_PTR(vsp) = (uint32)argc;
     vsp -= 4;
-    {
-        uint32 phys_off = vsp - stackbase;
-        char *dst = (phys_off >= 4096) ?
-            (char *)sp2 + (phys_off - 4096) :
-            (char *)sp1 + phys_off;
-        *(uint32 *)dst = 0xFFFFFFFFu;   /* fake return address */
-    }
+    *(uint32 *)STACK_PTR(vsp) = 0xFFFFFFFFu;   /* fake return address */
+    #undef STACK_PTR
 
     /* Switch address space, free the old. The Mode X user mapping
        (if any) lived in the old pgdir and is now gone, so release
-       it — the new program will need to call sys_fbmap again to
+       it -- the new program will need to call sys_fbmap again to
        acquire the framebuffer if it wants graphics. */
     pde_t *oldpg = curproc->pgdir;
     curproc->pgdir = newpg;
@@ -1030,7 +1008,7 @@ void syscall(struct trapframe *tf)
         /* Hybrid sleep+spin vsync.
          *
          * Mode 13h's CRTC drives a ~70 Hz vretrace (≈14286 us). The
-         * naive approach — busy-poll port 0x3DA bit 3 — burns up to
+         * naive approach -- busy-poll port 0x3DA bit 3 -- burns up to
          * a full frame of CPU on every call. Instead we predict the
          * next vretrace edge from the last one we observed and yield
          * the CPU until ~500 us before that, then briefly busy-poll
@@ -1079,7 +1057,7 @@ void syscall(struct trapframe *tf)
          * ACPI S5 (soft-off). On QEMU, the PM1a control register lives
          * at one of a couple of well-known I/O ports depending on the
          * machine type and version. The shutdown sequence is to write
-         * SLP_EN | (SLP_TYP_S5 << 10) — for QEMU's emulated PIIX4 and
+         * SLP_EN | (SLP_TYP_S5 << 10) -- for QEMU's emulated PIIX4 and
          * Q35 chipsets, SLP_TYP_S5 = 0, so the value is just SLP_EN
          * (= 0x2000). We try the common ports in order; the first one
          * that's wired up powers the box off and we never return.
@@ -1088,7 +1066,7 @@ void syscall(struct trapframe *tf)
         outw(0x604,  0x2000);   /* QEMU PIIX (modern, PMBA = 0x600)   */
         outw(0xB004, 0x2000);   /* QEMU PIIX/Bochs (PMBA = 0xB000)     */
         outw(0x4004, 0x3400);   /* very old QEMU                        */
-        /* If we got here, shutdown failed — halt forever. */
+        /* If we got here, shutdown failed -- halt forever. */
         printf("shutdown: ACPI ports unresponsive, halting\n");
         cli();
         for (;;) hlt();
@@ -1195,7 +1173,7 @@ void syscall(struct trapframe *tf)
         tf->eax = (uint32)audioflush();
         break;
     case SYS_socket: {
-        /* socket() — allocate a TCB-backed file descriptor. We
+        /* socket() -- allocate a TCB-backed file descriptor. We
          * ignore the BSD AF/type/proto args for now since the only
          * supported socket type is TCP/IPv4. */
         struct tcb *t = tcp_socket_open();
@@ -1283,7 +1261,7 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_klog_dump: {
-        /* The user can pass any max — klog_dump internally caps at
+        /* The user can pass any max -- klog_dump internally caps at
            KLOG_NENTRIES. Clamp max for the address-range check so
            the multiply can't overflow. */
         struct klog_entry *out = (struct klog_entry *)A0(tf);
@@ -1298,7 +1276,7 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_ps: {
-        /* The user can pass any max they like — proc_ps internally
+        /* The user can pass any max they like -- proc_ps internally
            caps at NPROC. We just need the bounds check not to
            overflow, so clamp max to NPROC for the address test. */
         struct ps_entry *out = (struct ps_entry *)A0(tf);
@@ -1331,7 +1309,7 @@ void syscall(struct trapframe *tf)
         uint32 free  = kmem_free_pages() * PAGE_SIZE;
 
         /* Reserved: page 0 (null guard) + VGA/ROM hole. Not kernel,
-           not free, not allocatable — just address space the PC
+           not free, not allocatable -- just address space the PC
            architecture takes away. */
         uint32 reserved = 0x1000 + (0x100000u - 0xA0000u);  /* 388 KiB */
 
@@ -1365,7 +1343,7 @@ void syscall(struct trapframe *tf)
         out[4]  = kern_bufcache;
         out[5]  = kern_tcp;
         out[6]  = kern_hostfs;
-        out[7]  = 0;       /* kern_other — computed user-side */
+        out[7]  = 0;       /* kern_other -- computed user-side */
         out[8]  = user_total;
         out[9]  = kstacks;
         out[10] = pipes;
@@ -1483,7 +1461,7 @@ fbmap_done:
          * can be preempted normally), then cli's and busy-locks to the
          * actual retrace edge, then blits the rect to the LFB without
          * preemption. With cli held the timer IRQ can't yank us mid-
-         * blit, so the raster can't catch up to our writes — that's
+         * blit, so the raster can't catch up to our writes -- that's
          * what was causing the residual tearing in bounce when the
          * 1 ms tick fell between fbvsync and the blit.
          *
@@ -1566,30 +1544,40 @@ fbmap_done:
         break;
     }
     case SYS_usleep: {
-        /* Sub-second sleep with microsecond resolution.
-         *
-         * The actual deadline is checked against uptime_us() (PIT
-         * counter latched directly, sub-tick precision), but the
-         * loop yield()s the CPU between checks instead of busy-
-         * spinning, so other processes get to run and the CPU can
-         * hlt in the idle path. The wake latency is therefore
-         * bounded by the next reschedule (≤ one timer tick = 1 ms
-         * with TICK_HZ=1000). */
+        /* Sleep for N microseconds. For intervals >= 2ms, use the
+         * timer-based sleep (process is SLEEPING, no CPU burn). For
+         * very short intervals, yield-loop for sub-tick precision. */
+        extern volatile uint32 ticks;
         uint32 us = A0(tf);
-        uint32 target = uptime_us() + us;
-        while ((int32)(uptime_us() - target) < 0) {
-            if (curproc->killed || curproc->pending_sig)
-                break;
-            /* sti before yield so any pending hardware IRQ (timer,
-               SB16, etc.) gets a chance to fire while we're briefly
-               in the kernel-mode tail of usleep. Without this the
-               whole yield loop runs with IF=0 (interrupt gates clear
-               IF on entry, scheduler holds cli around swtch), which
-               would deadlock anything else that needs an IRQ to make
-               progress. */
-            sti();
-            yield();
+        uint32 ms = us / 1000;
+
+        if (ms >= 2) {
+            /* Timer-based sleep: set deadline and sleep. The timer
+             * IRQ handler (timer_wake_sleepers) wakes us. */
+            curproc->sleep_until = ticks + ms;
+            sleep(&curproc->sleep_until);
+        } else {
+            /* Short delay: yield loop for sub-ms precision. */
+            uint32 target = uptime_us() + us;
+            while ((int32)(uptime_us() - target) < 0) {
+                if (curproc->killed || curproc->pending_sig)
+                    break;
+                sti();
+                yield();
+            }
         }
+        tf->eax = 0;
+        break;
+    }
+    case SYS_settty: {
+        /* settty(pid) -- set the tty_pid on fd 0's socket (if it is one).
+           The shell calls this so Ctrl-C over telnet delivers SIGINT
+           to the foreground child. Pass 0 to clear. */
+        int tpid = (int)A0(tf);
+        extern void tcp_set_tty_pid(struct tcb *t, int pid);
+        struct file *f0 = curproc->ofile[0];
+        if (f0 && f0->type == FD_SOCKET)
+            tcp_set_tty_pid((struct tcb *)f0->ip, tpid);
         tf->eax = 0;
         break;
     }

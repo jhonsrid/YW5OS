@@ -68,7 +68,7 @@ static inline uint8 *pbuf_pull(struct pbuf *p, int n)
 }
 
 /* Append `n` bytes of payload at the tail; the caller fills them.
- * Used by upper layers BEFORE pushing their header — payload first
+ * Used by upper layers BEFORE pushing their header -- payload first
  * extends forward into the headroom, then pbuf_push prepends header
  * bytes backwards from `head`. */
 static inline uint8 *pbuf_extend(struct pbuf *p, int n)
@@ -262,6 +262,6 @@ int  dhcp_wait(int timeout_ms);
 void dhcp_input(struct pbuf *p, uint32 src_ip, uint16 src_port);
 uint32 dhcp_get_lease(void);   /* lease seconds, 0 if not bound */
 
-/* Initialise the network stack — sets up our cached MAC etc. Must
+/* Initialise the network stack -- sets up our cached MAC etc. Must
  * be called after ne2000_init so that ne2000_get_mac is valid. */
 void net_init(void);

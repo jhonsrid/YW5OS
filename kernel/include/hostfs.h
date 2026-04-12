@@ -48,7 +48,7 @@
                                reply: u32 count, u32 has_more,
                                       count * { u8 type, u32 size,
                                                 u16 name_len, name }
-                               (paginated — kernel re-issues with
+                               (paginated -- kernel re-issues with
                                offset = previous offset + previous
                                count until has_more is 0; max_count
                                caps the server reply to whatever the

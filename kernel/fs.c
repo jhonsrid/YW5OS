@@ -40,9 +40,10 @@ void fsinit(int dev)
     if (sb.magic != FSMAGIC)
         panic("fsinit: invalid filesystem (bad magic %x)", sb.magic);
 
-    klog("fsinit", "%u MiB (%u blocks @ %u B), nblocks=%u ninodes=%u nlog=%u",
-           (sb.size * BSIZE) / (1024u * 1024u),
-           sb.size, BSIZE, sb.nblocks, sb.ninodes, sb.nlog);
+    klog("fsinit", "%u MiB (%u blocks @ %u B)",
+         (sb.size * BSIZE) / (1024u * 1024u), sb.size, BSIZE);
+    klog("fsinit", "nblocks=%u ninodes=%u nlog=%u",
+         sb.nblocks, sb.ninodes, sb.nlog);
 }
 
 /* ---- Bitmap allocation ---- */
@@ -209,7 +210,7 @@ void iunlock(struct inode *ip)
 void iput(struct inode *ip)
 {
     if (ip->ref == 1 && ip->valid && ip->nlink == 0) {
-        /* No links, no references — free the inode */
+        /* No links, no references -- free the inode */
         itrunc(ip);
         ip->type = 0;
         iupdate(ip);

@@ -146,7 +146,7 @@ static void dma16_program(uint32 pa, uint32 nbytes)
  *
  * dsp_start: pre-fill both halves of the DMA buffer (from the ring or
  * with silence), program the 8237 over the whole buffer, then issue
- * the SB16 0xB6 auto-init 16-bit output command. Idempotent — second
+ * the SB16 0xB6 auto-init 16-bit output command. Idempotent -- second
  * call while already playing is a no-op.
  *
  * dsp_stop: issue 0xD9 (exit auto-init at end of current block).
@@ -214,7 +214,7 @@ void sb16_init(void)
 
     /* All output channels at maximum (0xFF). The SB16 mixer uses
      * the high 5 bits of these registers (0xF8 = max), so 0xFF and
-     * 0xF8 are equivalent — we write 0xFF for clarity. We program
+     * 0xF8 are equivalent -- we write 0xFF for clarity. We program
      * both the SB16-native registers (0x30/0x31 etc.) and the
      * SB Pro compat register (0x22) so both code paths see full
      * volume. The MIDI/FM pair (0x34/0x35) carries the OPL3 output. */
@@ -231,7 +231,7 @@ void sb16_init(void)
     dsp_write((44100 >> 8) & 0xFF);
     dsp_write( 44100       & 0xFF);
 
-    /* Buffer + ring start empty. Playback does NOT start here —
+    /* Buffer + ring start empty. Playback does NOT start here --
        the chip stays idle until something writes to /dev/audio,
        so the host CPU can drop to hlt instead of cycling silence
        through QEMU's emulated DMA + coreaudio thread. */
@@ -243,8 +243,9 @@ void sb16_init(void)
     pic_unmask(SB_IRQ);
     sb_present = 1;
 
-    klog("sb16", "Base: 0x%x, DSP: %d.%d, 44100 Hz, 16bit, stereo, dma=%ub@0x%x",
-           SB_BASE, maj, min, DMA_SIZE, V2P(dma_buf));
+    klog("sb16", "base=0x%x irq=5 dma=%u bytes @ 0x%x",
+         SB_BASE, DMA_SIZE, V2P(dma_buf));
+    klog("sb16", "DSP %d.%d, 44100 Hz 16-bit stereo", maj, min);
 }
 
 /* ---- IRQ handler ---- */

@@ -189,7 +189,7 @@ char *strtok(char *str, const char *delim)
  *
  * The kernel pushes (signum, 0=fake-return) onto the user stack
  * when delivering a signal and sets EIP to the handler. The
- * handler is required to call sigreturn() before it returns —
+ * handler is required to call sigreturn() before it returns --
  * otherwise its `ret` pops the fake address 0 and the process
  * page-faults at eip=0.
  *
@@ -197,7 +197,7 @@ char *strtok(char *str, const char *delim)
  * libc maintains its own table of user-supplied handlers and
  * always installs the same trampoline (sig_trampoline) with the
  * kernel. The trampoline calls the user's handler, then calls
- * sigreturn() — which restores the saved trapframe and resumes
+ * sigreturn() -- which restores the saved trapframe and resumes
  * exactly where the signal interrupted.
  */
 
@@ -226,7 +226,7 @@ sighandler_t signal(int sig, sighandler_t handler)
     sighandler_t old = user_handlers[sig];
     user_handlers[sig] = handler;
 
-    /* SIG_DFL and SIG_IGN are handled entirely in the kernel — no
+    /* SIG_DFL and SIG_IGN are handled entirely in the kernel -- no
        trampoline needed for those. For real handlers, install our
        trampoline so the kernel calls back into libc, which calls
        the user's function and then sigreturn()s cleanly. */
@@ -581,7 +581,7 @@ void *malloc(uint32 nbytes)
 
     struct mhdr *prevp = freep;
     if (prevp == NULL) {
-        /* First call — initialize free list */
+        /* First call -- initialize free list */
         base.next = &base;
         base.size = 0;
         freep = prevp = &base;
@@ -602,7 +602,7 @@ void *malloc(uint32 nbytes)
             return (void *)(p + 1);
         }
         if (p == freep) {
-            /* Wrapped around — need more memory */
+            /* Wrapped around -- need more memory */
             p = morecore(nunits);
             if (p == NULL)
                 return NULL;
@@ -748,7 +748,7 @@ int access(const char *path, int mode)
     (void)mode;
     struct stat st;
     if (stat(path, &st) < 0) return -1;
-    return 0;  /* No permissions model — if it exists, it's accessible */
+    return 0;  /* No permissions model -- if it exists, it's accessible */
 }
 
 /* ---- sscanf (minimal) ---- */
@@ -852,7 +852,7 @@ int vfprintf(void *f, const char *fmt, va_list ap)
 {
     char buf[256];
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
-    /* Write via fd — extract fd from FILE* (first field) */
+    /* Write via fd -- extract fd from FILE* (first field) */
     int fd = *(int *)f;
     write(fd, buf, n < 256 ? n : 255);
     return n;
@@ -875,7 +875,7 @@ int waitpid(int pid, int *status, int options)
             if (status) *status = st;
             return ret;
         }
-        /* Got a different child — keep going */
+        /* Got a different child -- keep going */
     }
 }
 
@@ -932,7 +932,7 @@ void *localtime(const long *t)
 /* ---- Soft-float stubs (TCC needs these but we don't use FP) ----
  *
  * On i386 with -mno-80387 we have no FPU and no compiler-rt soft-float.
- * Return zero unconditionally — yw5os user programs don't actually use
+ * Return zero unconditionally -- yw5os user programs don't actually use
  * any floating point. The symbols just need to exist for header parity.
  */
 
@@ -1083,7 +1083,7 @@ int atexit(void (*func)(void))
     return 0;
 }
 
-/* Called from _start before exit — run registered functions in reverse order */
+/* Called from _start before exit -- run registered functions in reverse order */
 void _run_atexit(void)
 {
     for (int i = _atexit_count - 1; i >= 0; i--)

@@ -14,7 +14,7 @@ void dirty_init(dirty_grid *g, int fb_w, int fb_h, int tile_size, int nbuffers)
     if (g->nbuffers > DIRTY_MAX_BUFFERS)
         g->nbuffers = DIRTY_MAX_BUFFERS;
     if (g->cols * g->rows > DIRTY_MAX_TILES) {
-        /* Refuse silently — tile size too small for the screen. */
+        /* Refuse silently -- tile size too small for the screen. */
         g->cols = g->rows = 0;
         return;
     }
