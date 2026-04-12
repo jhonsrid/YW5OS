@@ -74,6 +74,8 @@ static void push_escape(const char *seq)
         console_intr((unsigned char)*seq++);
 }
 
+static int alt_used;
+
 void kbd_intr(void)
 {
     if (!(inb(KBD_STATUS) & KBD_OBF))
@@ -128,8 +130,16 @@ void kbd_intr(void)
         else         mods |=  CTL;
         return;
     case 0x38:                           /* Alt */
-        if (release) mods &= ~ALT;
-        else         mods |=  ALT;
+        if (release) {
+            if (mods & ALT) {
+                mods &= ~ALT;
+                if (!alt_used)
+                    console_intr(0x1B); /* bare Alt → ESC */
+            }
+        } else {
+            mods |= ALT;
+            alt_used = 0;
+        }
         return;
     case 0x3A:                           /* Caps lock */
         if (!release)
@@ -153,6 +163,12 @@ void kbd_intr(void)
     /* Ctrl + letter -> control character. */
     if ((mods & CTL) && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
         c = (c & 0x1F);
+
+    /* Alt + key -> ESC prefix (matches terminal convention). */
+    if ((mods & ALT) && c >= 0x20) {
+        console_intr(0x1B);
+        alt_used = 1;
+    }
 
     console_intr(c);
 }

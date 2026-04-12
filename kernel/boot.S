@@ -11,7 +11,7 @@
  *   2. Build a bootstrap page directory using two 4 MiB PSE entries:
  *        PDE[0]   -> PA 0  (identity, so the next instructions still run)
  *        PDE[768] -> PA 0  (KERNBASE virtual mapping)
- *   3. Set CR4.PSE, CR3, CR0.PG|WP.
+ *   3. Set CR3, CR0.PG.
  *   4. Indirect jump to a high-half address.
  *   5. Zero BSS, set up stack_top, push mb_magic/mb_info, call kernel_main.
  */
@@ -55,19 +55,31 @@
 .long 480              /* height */
 .long 32               /* depth  */
 
-/* ---------- Bootstrap page directory ----------
- * In .data so the loader copies it from the file. Two 4 MiB PSE PDEs
- * (identity + high-half), everything else zero.
+/* ---------- Bootstrap page table + directory ----------
+ *
+ * Maps the first 4 MiB using 4 KiB pages (no PSE) so we boot on
+ * any CPU from the 386 onward — the 486 doesn't have CR4 and
+ * would #UD on the movl %cr4 that PSE requires. Both the identity
+ * map (PDE[0]) and the higher-half map (PDE[768]) point to the
+ * same page table.
  */
 .section .data
 .align 4096
+entry_pgtab:
+    .set i, 0
+    .rept 1024
+    .long (i * 0x1000) | 0x003       /* PA i*4K, P|RW */
+    .set i, i+1
+    .endr
+
+.align 4096
 .globl entry_pgdir
 entry_pgdir:
-    .long 0x00000083                  /* PDE[0]   = PA 0, P|RW|PS */
+    .long (entry_pgtab - KERNBASE) + 0x003    /* PDE[0]   → entry_pgtab */
     .rept 767
     .long 0
     .endr
-    .long 0x00000083                  /* PDE[768] = PA 0, P|RW|PS */
+    .long (entry_pgtab - KERNBASE) + 0x003    /* PDE[768] → entry_pgtab */
     .rept 255
     .long 0
     .endr
@@ -91,12 +103,8 @@ entry:
     movl    %eax, %ebp                /* ebp = mb magic */
     movl    %ebx, %esi                /* esi = mb info  */
 
-    /* CR4 |= PSE — enable 4 MiB pages */
-    movl    %cr4, %eax
-    orl     $0x00000010, %eax
-    movl    %eax, %cr4
-
-    /* CR3 = physical address of entry_pgdir */
+    /* CR3 = physical address of entry_pgdir.
+       No CR4.PSE — we use 4 KiB page tables so this works on 486. */
     movl    $(entry_pgdir - KERNBASE), %eax
     movl    %eax, %cr3
 

@@ -1,6 +1,6 @@
 # yw5os
 
-Have you ever wondered what life would have been like if PCs in the 90s ran a very cutdown UNIX-like OS inspired by XV6, but still kept their graphics and sound? Well YW5OS is exactly that, an OS written from scratch (by claude code) that is inspired by XV6, runs on i386 (QEMU or 86Box for instance) in 8MB memory, and supports VGA and Soundblaster 16.
+Have you ever wondered what life would have been like if PCs in the 90s ran a very cutdown UNIX-like OS inspired by XV6, but still kept their graphics and sound? Well YW5OS is exactly that, an OS written from scratch (by claude code) that is inspired by XV6, runs on i486+ (QEMU or 86Box for instance) in 8MB memory, and supports VGA and Soundblaster 16.
 
 See DOCUMENTATION directory for further documentation
 
@@ -14,7 +14,7 @@ See DOCUMENTATION directory for further documentation
 - PS/2 keyboard (i8042 IRQ1) and 16550 UART (COM1, IRQ4) input — interactive over `make run`
 - Sound Blaster 16 digital audio (ISA, IRQ5, 16-bit DMA channel 5, auto-init double buffering, 44.1 kHz 16-bit stereo via `/dev/audio`)
 - Sound Blaster 16 Yamaha YMF262 (OPL3) driver — `opl3(reg, val)` syscall, plays both OPL2 and OPL3 VGM files via vgmplay
-- VGA Mode 13h graphics: kernel runs in text mode 3 by default; user programs map the 320×200×8 (3-3-2 RGB palette) framebuffer via `fbmap()` and switch the card to Mode 13h on demand. Atomic vsync-locked dirty-rect blits via `fbpresent()` for tear-free animation.
+- VGA Mode 13h graphics: kernel runs in text mode 3 by default; user programs map the 320x200x8 (3-3-2 RGB palette) framebuffer via `fbmap()` and switch the card to Mode 13h on demand. Atomic vsync-locked dirty-rect blits via `fbpresent()` for tear-free animation.
 - Device nodes: `/dev/console`, `/dev/null`, `/dev/zero`, `/dev/audio`
 - Real-time clock: build timestamp in `/etc/epoch`, `date` command, `time()`/`localtime()` support
 - Interactive console with line editing (IRQ-driven UART input, Ctrl-C/Ctrl-U/Ctrl-D)
@@ -29,6 +29,14 @@ See DOCUMENTATION directory for further documentation
 - User programs: echo, cat, ls, cp, mv, mkdir, rm, wc, pwd, sleep, chmod, more, date, clear, ps, dmesg, charset, ping, echod, tcpc, telnetd, beep, play, vgmplay, gfxtest, bounce, stress, memtest, runtests, shutdown, cc, **tcc**
 - Self-hosting C compiler (TCC 0.9.27 cross-compiled to i386)
 - Automated tests (`make test` or `runtests` from inside the OS — 126 tests)
+
+# Hardware requirements
+- Intel 80486SX or above
+- IDE controller
+- IBM VGA controller (or compatible)
+- Soundblaster 16 for sound
+- NE2000 or compatible for networking
+- 2MB memory (only just, 3MB is a more realistic minimum)
 
 
 # Prerequisites (i386 branch)

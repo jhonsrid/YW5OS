@@ -70,7 +70,6 @@ struct trapframe {
 #define IRQ_OFFSET   32
 #define IRQ_TIMER    0
 #define IRQ_KBD      1
-#define IRQ_COM1     4
 #define IRQ_IDE      14
 
 /* Syscall vector */

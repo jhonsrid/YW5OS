@@ -133,7 +133,6 @@ void userinit(void)
     memmove(p->name, "initcode", sizeof("initcode"));
 
     p->state = RUNNABLE;
-    printf("userinit: pid %d, initcode: %u bytes\n", p->pid, sz);
 }
 
 void scheduler(void)
@@ -331,7 +330,7 @@ int fork(void)
     if (!np)
         return -1;
 
-    np->pgdir = copyuvm(curproc->pgdir, curproc->sz);
+    np->pgdir = copyuvm(curproc->pgdir);
     if (!np->pgdir) {
         kfree(np->kstack);
         np->kstack = 0;

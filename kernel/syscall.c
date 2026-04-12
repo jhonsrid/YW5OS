@@ -20,7 +20,6 @@
 #include "string.h"
 #include "timer.h"
 #include "elf.h"
-#include "uart.h"
 #include "gdt.h"
 #include "fbinfo.h"
 #include "vga_mode13.h"
@@ -746,6 +745,11 @@ static int sys_exec(const char *path, char **argv)
         src.rfd = -1;
     }
     if (log_active) { end_op(); log_active = 0; }
+
+    /* Map the shared library at 0x300000 into this process. */
+    extern int shlib_map(pde_t *pgdir);
+    if (shlib_map(newpg) < 0)
+        goto bad;
 
     /* Two stack pages above the loaded image. */
     uint32 stackbase = PGROUNDUP_(end_addr);
@@ -1577,13 +1581,12 @@ fbmap_done:
             if (curproc->killed || curproc->pending_sig)
                 break;
             /* sti before yield so any pending hardware IRQ (timer,
-               UART RX, SB16, etc.) gets a chance to fire while we're
-               briefly in the kernel-mode tail of usleep. Without this
-               the whole yield loop runs with IF=0 (interrupt gates
-               clear IF on entry, scheduler holds cli around swtch),
-               which would deadlock anything else that needs an IRQ
-               to make progress — e.g. the shell waiting on UART RX
-               while a backgrounded `sleep N &` is in the loop. */
+               SB16, etc.) gets a chance to fire while we're briefly
+               in the kernel-mode tail of usleep. Without this the
+               whole yield loop runs with IF=0 (interrupt gates clear
+               IF on entry, scheduler holds cli around swtch), which
+               would deadlock anything else that needs an IRQ to make
+               progress. */
             sti();
             yield();
         }

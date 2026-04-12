@@ -12,6 +12,8 @@
 #include <assert.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <sys/stat.h>
 
 /* Minimal type definitions for host compilation */
 typedef unsigned char  uint8;
@@ -41,7 +43,8 @@ struct dinode {
     uint32 addrs[NDIRECT + 2];
 };
 
-struct dirent {
+/* Named fs_dirent to avoid clashing with the host's <dirent.h>. */
+struct fs_dirent {
     uint16 inum;
     char name[DIRSIZ];
 };
@@ -132,7 +135,7 @@ static void iappend(uint32 inum, void *xp, int n);
 static uint32 mkfs_mkdir(uint32 parent_inum, const char *name)
 {
     uint32 inum = ialloc(T_DIR, 0755);
-    struct dirent de;
+    struct fs_dirent de;
 
     /* . and .. */
     memset(&de, 0, sizeof(de));
@@ -165,7 +168,7 @@ static void mkfs_mknod(uint32 dir_inum, const char *name, uint16 major)
     dip->major = major;
     wsect(bn, buf);
 
-    struct dirent de;
+    struct fs_dirent de;
     memset(&de, 0, sizeof(de));
     de.inum = inum;
     strncpy(de.name, name, DIRSIZ);
@@ -180,7 +183,7 @@ static void mkfs_addfile(uint32 dir_inum, const char *name, const char *hostpath
     if (fd < 0) { fprintf(stderr, "mkfs: cannot open %s\n", hostpath); return; }
 
     uint32 inum = ialloc(T_FILE, 0644);
-    struct dirent de;
+    struct fs_dirent de;
     memset(&de, 0, sizeof(de));
     de.inum = inum;
     strncpy(de.name, name, DIRSIZ);
@@ -192,6 +195,58 @@ static void mkfs_addfile(uint32 dir_inum, const char *name, const char *hostpath
         iappend(inum, filebuf, cc);
     close(fd);
     printf("mkfs:   %s (%s)\n", name, hostpath);
+}
+
+/* Scan a host directory and add every regular file to the given
+ * yw5os directory inode. Skips subdirectories, dot-files, and
+ * files that can't be opened. Returns the number of files added. */
+static int mkfs_adddir(uint32 dir_inum, const char *hostdir)
+{
+    DIR *d = opendir(hostdir);
+    if (!d) return 0;
+    int count = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;  /* skip . .. .hidden */
+        /* Skip build artifacts. */
+        int nlen = strlen(de->d_name);
+        if (nlen > 2 && strcmp(de->d_name + nlen - 2, ".o") == 0) continue;
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", hostdir, de->d_name);
+        struct stat st;
+        if (stat(path, &st) < 0) continue;
+        if (!S_ISREG(st.st_mode)) continue;  /* skip dirs, symlinks, etc. */
+        mkfs_addfile(dir_inum, de->d_name, path);
+        count++;
+    }
+    closedir(d);
+    return count;
+}
+
+/* Like mkfs_adddir but also creates yw5os subdirectories for each
+ * host subdirectory (one level deep only). */
+static int mkfs_adddir_recursive(uint32 dir_inum, const char *hostdir)
+{
+    DIR *d = opendir(hostdir);
+    if (!d) return 0;
+    int count = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", hostdir, de->d_name);
+        struct stat st;
+        if (stat(path, &st) < 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            uint32 subdir = mkfs_mkdir(dir_inum, de->d_name);
+            count += mkfs_adddir(subdir, path);
+        } else if (S_ISREG(st.st_mode)) {
+            mkfs_addfile(dir_inum, de->d_name, path);
+            count++;
+        }
+    }
+    closedir(d);
+    return count;
 }
 
 static void iappend(uint32 inum, void *xp, int n)
@@ -322,7 +377,7 @@ int main(int argc, char *argv[])
     assert(rootino == ROOTINO);
 
     /* Add "." and ".." entries */
-    struct dirent de;
+    struct fs_dirent de;
     memset(&de, 0, sizeof(de));
     de.inum = rootino;
     strcpy(de.name, ".");
@@ -415,7 +470,7 @@ int main(int argc, char *argv[])
     /* Write current build timestamp to /etc/epoch */
     {
         uint32 epoch_inum = ialloc(T_FILE, 0644);
-        struct dirent de;
+        struct fs_dirent de;
         memset(&de, 0, sizeof(de));
         de.inum = epoch_inum;
         strncpy(de.name, "epoch", DIRSIZ);
@@ -437,60 +492,35 @@ int main(int argc, char *argv[])
     mkfs_mknod(devdir, "zero", 3);
     mkfs_mknod(devdir, "audio", 4);
 
-    /* Create /lib with crt1.o, libc.a, libtcc1.a */
+    /* Create /lib with shared library + TCC build artifacts */
     printf("mkfs: creating /lib\n");
     uint32 libdir = mkfs_mkdir(rootino, "lib");
+    mkfs_addfile(libdir, "libc.so", "user/libc.so");
     mkfs_addfile(libdir, "crt1.o", "tcc_build/crt1.o");
     mkfs_addfile(libdir, "crti.o", "tcc_build/crti.o");
     mkfs_addfile(libdir, "crtn.o", "tcc_build/crtn.o");
     mkfs_addfile(libdir, "libc.a", "tcc_build/libc.a");
     mkfs_addfile(libdir, "libtcc1.a", "tcc_build/libtcc1_combined.a");
 
-    /* Create /include with sysroot headers */
+    /* Create /include from sysroot/include (with sys/ subdir). */
     printf("mkfs: creating /include\n");
     uint32 incdir = mkfs_mkdir(rootino, "include");
-    mkfs_addfile(incdir, "stddef.h", "sysroot/include/stddef.h");
-    mkfs_addfile(incdir, "stdint.h", "sysroot/include/stdint.h");
-    mkfs_addfile(incdir, "stdarg.h", "sysroot/include/stdarg.h");
-    mkfs_addfile(incdir, "stdbool.h", "sysroot/include/stdbool.h");
-    mkfs_addfile(incdir, "limits.h", "sysroot/include/limits.h");
-    mkfs_addfile(incdir, "string.h", "sysroot/include/string.h");
-    mkfs_addfile(incdir, "stdlib.h", "sysroot/include/stdlib.h");
-    mkfs_addfile(incdir, "stdio.h", "sysroot/include/stdio.h");
-    mkfs_addfile(incdir, "ctype.h", "sysroot/include/ctype.h");
-    mkfs_addfile(incdir, "errno.h", "sysroot/include/errno.h");
-    mkfs_addfile(incdir, "signal.h", "sysroot/include/signal.h");
-    mkfs_addfile(incdir, "setjmp.h", "sysroot/include/setjmp.h");
-    mkfs_addfile(incdir, "unistd.h", "sysroot/include/unistd.h");
-    mkfs_addfile(incdir, "fcntl.h", "sysroot/include/fcntl.h");
-    mkfs_addfile(incdir, "assert.h", "sysroot/include/assert.h");
-    mkfs_addfile(incdir, "time.h", "sysroot/include/time.h");
-    mkfs_addfile(incdir, "float.h", "sysroot/include/float.h");
-    mkfs_addfile(incdir, "math.h", "sysroot/include/math.h");
-    mkfs_addfile(incdir, "inttypes.h", "sysroot/include/inttypes.h");
-    mkfs_addfile(incdir, "dirent.h", "sysroot/include/dirent.h");
+    mkfs_adddir_recursive(incdir, "sysroot/include");
 
-    uint32 sysincdir = mkfs_mkdir(incdir, "sys");
-    mkfs_addfile(sysincdir, "stat.h", "sysroot/include/sys/stat.h");
-    mkfs_addfile(sysincdir, "types.h", "sysroot/include/sys/types.h");
-    mkfs_addfile(sysincdir, "time.h", "sysroot/include/sys/time.h");
-    mkfs_addfile(sysincdir, "mman.h", "sysroot/include/sys/mman.h");
-    mkfs_addfile(sysincdir, "ucontext.h", "sysroot/include/sys/ucontext.h");
-
-    /* Create /tests with test source files and scripts */
+    /* Create /tests from tests/ directory. */
     printf("mkfs: creating /tests\n");
     uint32 testdir = mkfs_mkdir(rootino, "tests");
-    mkfs_addfile(testdir, "helloworld.c", "tests/helloworld.c");
-    mkfs_addfile(testdir, "build_hello.sh", "tests/build_hello.sh");
-    mkfs_addfile(testdir, "test_exitcode.sh", "tests/test_exitcode.sh");
-    mkfs_addfile(testdir, "test_perms.sh", "tests/test_perms.sh");
-    mkfs_addfile(testdir, "test_dev.sh", "tests/test_dev.sh");
+    mkfs_adddir(testdir, "tests");
 
-    /* Create /media with sample audio assets. */
+    /* Create /docs from DOCUMENTATION/ directory. */
+    printf("mkfs: creating /docs\n");
+    uint32 docdir = mkfs_mkdir(rootino, "docs");
+    mkfs_adddir(docdir, "DOCUMENTATION");
+
+    /* Create /media from media/ directory (if it exists). */
     printf("mkfs: creating /media\n");
     uint32 mediadir = mkfs_mkdir(rootino, "media");
-    mkfs_addfile(mediadir, "demo.vgm", "demo.vgm");
-    mkfs_addfile(mediadir, "demo.wav", "demo.wav");
+    mkfs_adddir(mediadir, "media");
 
     /* Write bitmap */
     balloc(freeblock);

@@ -2,7 +2,7 @@
  * kernel.c - yw5os i386 kernel entry point
  *
  *   1. Multiboot bootstrap, paging, higher half (boot.S + vm_init).
- *   2. UART, GDT, IDT, PIC, PIT, traps (gdt/idt/pic/timer/trap.c).
+ *   2. GDT, IDT, PIC, PIT, traps (gdt/idt/pic/timer/trap.c).
  *   3. Physical page allocator (kalloc.c).
  *   4. First user process from embedded initcode + scheduler.
  *
@@ -16,7 +16,6 @@
 
 #include "types.h"
 #include "x86.h"
-#include "uart.h"
 #include "printf.h"
 #include "gdt.h"
 #include "idt.h"
@@ -45,7 +44,7 @@ extern void net_init(void);
 extern void klog_init(void);
 extern void hostfs_init(void);
 extern void vga_text_clear(void);
-extern void vga_text_disable_hw_cursor(void);
+extern void vga_text_init_cursor(void);
 
 #define MULTIBOOT1_BOOTLOADER_MAGIC 0x2BADB002
 
@@ -60,14 +59,10 @@ static struct boot_info g_bootinfo;
 
 void kernel_main(uint32 mb_magic, uint32 mb_info)
 {
-    /* Disable the hardware text cursor BEFORE we snapshot the VGA
-       state — the snapshot then captures CR0A with the cursor-
-       disable bit set, so any future restore from Mode X also
-       leaves the hardware cursor off. We draw a software block
-       cursor in vga_text.c by inverting the attribute byte at the
-       current cell, which (unlike the hardware cursor) doesn't
-       blink. */
-    vga_text_disable_hw_cursor();
+    /* Set up the hardware block cursor BEFORE we snapshot the VGA
+       state — the snapshot then captures the cursor shape, so any
+       future restore from Mode X also has the cursor ready. */
+    vga_text_init_cursor();
 
     /* Snapshot the BIOS-initialised VGA register state and the
        plane-2 font BEFORE we touch any video hardware (other than
@@ -79,12 +74,9 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
        appears on a clean screen. Pure memory writes + an outb to
        the CRTC — no init needed. */
     vga_text_clear();
-    uart_init();
     klog_init();
 
     printf("\nyw5os/i386 booting\n");
-    printf("  loader magic    = 0x%x\n", mb_magic);
-    printf("  loader info ptr = 0x%x\n", mb_info);
 
     /* Loader handoff. Two paths are supported:
      *   (a) multiboot1 (`mb_magic == 0x2BADB002`): translate the
@@ -109,7 +101,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     } else {
         printf("  loader  = unknown (magic=0x%x)\n", mb_magic);
     }
-    printf("  bootinfo: mem_lower=%u KiB mem_upper=%u KiB\n",
+    printf("  lower mem: %u KiB upper mem: %u KiB\n",
            g_bootinfo.mem_lower_kb, g_bootinfo.mem_upper_kb);
 
     vm_init();
@@ -125,6 +117,21 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
         phys_top = (1024 + g_bootinfo.mem_upper_kb) * 1024u;
     } else {
         phys_top = 8u * 1024 * 1024;        /* 8 MiB conservative */
+    }
+
+    /* Sanity check: the kernel image (text+data+BSS) must fit in
+       physical RAM. If it doesn't, the BSS is backed by non-existent
+       memory and reads return garbage. */
+    {
+        extern char __end[];
+        uint32 kern_phys_end = (uint32)__end - KERNBASE;
+        if (kern_phys_end > phys_top) {
+            printf("FATAL: kernel needs 0x%x bytes but only 0x%x RAM available\n",
+                   kern_phys_end, phys_top);
+            printf("  Need at least %u KiB of RAM\n",
+                   (kern_phys_end + 1023) / 1024);
+            for (;;) __asm__("hlt");
+        }
     }
 
     /* Bring up the GDT/IDT/PIC before anything that might klog: the
@@ -144,12 +151,6 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
 
     consoleinit();
     kbd_init();
-    if (uart_is_present()) {
-        uart_intr_enable();
-        pic_unmask(4);                   /* IRQ4 = COM1 */
-        uart_drain();                    /* swallow anything already buffered */
-    }
-
     sb16_init();
     audioinit();
 

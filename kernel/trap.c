@@ -14,7 +14,6 @@
 #include "proc.h"
 #include "kbd.h"
 #include "console.h"
-#include "uart.h"
 #include "sb16.h"
 #include "ne2000.h"
 #include "net.h"
@@ -43,13 +42,6 @@ static void user_stderr_print(const char *fmt, ...)
 }
 
 extern void syscall(struct trapframe *tf);
-
-static void uart_irq(void)
-{
-    int c;
-    while ((c = uart_getc_nonblock()) >= 0)
-        console_intr(c);
-}
 
 static const char *exc_name(uint32 n)
 {
@@ -96,9 +88,6 @@ void trap(struct trapframe *tf)
         case IRQ_KBD:
             kbd_intr();
             break;
-        case IRQ_COM1:
-            uart_irq();
-            break;
         case 5:                       /* Sound Blaster 16 */
             sb16_intr();
             break;
@@ -106,14 +95,14 @@ void trap(struct trapframe *tf)
             ne2000_intr();
             break;
         default:
-            /* Unhandled IRQ — just ack and ignore for now. */
+            /* Unhandled IRQ -- just ack and ignore for now. */
             break;
         }
         pic_eoi(irq);
 
         /* If we're returning to user mode and the IRQ handler set
            a pending signal (e.g. SIGINT from console_intr on
-           Ctrl-C), deliver it now — otherwise a busy-looping user
+           Ctrl-C), deliver it now -- otherwise a busy-looping user
            program would never see the signal because it never
            reaches the syscall path's check_signals. */
         if (curproc && (tf->cs & 3) == 3)
@@ -132,27 +121,27 @@ void trap(struct trapframe *tf)
     }
 
     /* CPU exception. If we were in user mode, terminate the offending
-       process and never return — exit() reschedules. Only kernel-mode
+       process and never return -- exit() reschedules. Only kernel-mode
        faults are fatal to the whole system.
        Diagnostics go three places:
          - klog (so dmesg/dmesg trap shows the history)
          - the failing process's stderr (so a remote-shell user sees
            it where they ran the command, not on the local VGA)
-         - nowhere on the kernel console any more — telnet sessions
+         - nowhere on the kernel console any more -- telnet sessions
            shouldn't have to glance at the VGA window to debug their
            own program crashes. */
     if (curproc && (tf->cs & 3) == 3) {
         uint32 cr2 = (tf->trapno == T_PGFLT) ? rcr2() : 0;
 
-        klog("trap", "pid %d (%s): %s err=0x%x eip=0x%x cr2=0x%x — killed",
+        klog("trap", "pid %d (%s): %s err=0x%x eip=0x%x cr2=0x%x -- killed",
              curproc->pid, curproc->name, exc_name(tf->trapno),
              tf->err, tf->eip, cr2);
 
         if (tf->trapno == T_PGFLT)
-            user_stderr_print("%s: page fault at 0x%x, eip=0x%x — killed\n",
+            user_stderr_print("%s: page fault at 0x%x, eip=0x%x -- killed\n",
                               curproc->name, cr2, tf->eip);
         else
-            user_stderr_print("%s: %s (err=0x%x) eip=0x%x — killed\n",
+            user_stderr_print("%s: %s (err=0x%x) eip=0x%x -- killed\n",
                               curproc->name, exc_name(tf->trapno),
                               tf->err, tf->eip);
 

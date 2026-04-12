@@ -10,7 +10,6 @@
  */
 
 #include "types.h"
-#include "uart.h"
 #include "printf.h"
 
 typedef __builtin_va_list va_list;
@@ -19,17 +18,6 @@ typedef __builtin_va_list va_list;
 #define va_end(ap)         __builtin_va_end(ap)
 
 extern void vga_text_putc(int c);   /* vga_text.c */
-
-/* One character to every kernel console:
- *   - UART, for host-side capture (when 86Box COM1 is routed)
- *   - VGA text mode at 0xB8000, the kernel's only on-screen output
- * The VGA text buffer is live memory present from BIOS handoff, so
- * calling vga_text_putc is safe from the very first printf. */
-static void kputc(int c)
-{
-    uart_putc((char)c);
-    vga_text_putc(c);
-}
 
 struct fmtsink {
     void (*putc)(struct fmtsink *, int);
@@ -41,9 +29,7 @@ struct fmtsink {
 static void cons_putc(struct fmtsink *s, int c)
 {
     (void)s;
-    if (c == '\n')
-        kputc('\r');
-    kputc(c);
+    vga_text_putc(c);
 }
 
 static void buf_putc(struct fmtsink *s, int c)

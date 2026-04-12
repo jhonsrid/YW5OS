@@ -56,7 +56,7 @@ request:                                reply:
 |---|---|---|
 | `HELLO` (1) | `u32 client_version` | `u32 server_version`, `u32 caps` |
 | `STAT` (2)  | `u16 path_len`, path | `u8 type`, `u32 size`, `u16 mode`, `u32 mtime` |
-| `LIST` (3)  | `u16 path_len`, path, `u32 offset`, `u32 max_count` | `u32 count`, `u32 has_more`, count × {`u8 type`, `u32 size`, `u16 nlen`, name} |
+| `LIST` (3)  | `u16 path_len`, path, `u32 offset`, `u32 max_count` | `u32 count`, `u32 has_more`, count x {`u8 type`, `u32 size`, `u16 nlen`, name} |
 | `OPEN` (4)  | `u8 flags`, `u16 path_len`, path | `u32 handle` |
 | `READ` (5)  | `u32 handle`, `u32 offset`, `u32 len` | bytes (length implicit in msg `len`) |
 | `CLOSE` (6) | `u32 handle` | (empty) |

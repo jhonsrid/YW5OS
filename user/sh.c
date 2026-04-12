@@ -142,6 +142,12 @@ readline_cooked(char *buf, int max)
             buf[pos] = 0;
             return buf;
         }
+        if (c == 3) {           /* Ctrl-C */
+            write(1, "^C\n", 3);
+            kill(getpid(), SIGINT);
+            pos = 0;
+            continue;
+        }
         if (c == 4) {           /* Ctrl-D / EOT */
             if (pos == 0)
                 return NULL;    /* empty line → EOF, shell exits */
@@ -1118,7 +1124,21 @@ runcmd(char *line, int bg)
             snprintf(path, sizeof(path), "/bin/%s", argv[0]);
             exec(path, argv);
         }
-        printf("sh: %s: command not found\n", argv[0]);
+        /* Distinguish "binary doesn't exist" from "exec failed
+           for another reason" (typically out of memory). */
+        {
+            struct stat st;
+            int exists = (stat(argv[0], &st) == 0);
+            if (!exists && argv[0][0] != '/') {
+                char p2[128];
+                snprintf(p2, sizeof(p2), "/bin/%s", argv[0]);
+                exists = (stat(p2, &st) == 0);
+            }
+            if (exists)
+                printf("sh: %s: exec failed (out of memory?)\n", argv[0]);
+            else
+                printf("sh: %s: command not found\n", argv[0]);
+        }
         exit(1);
     } else if (pid > 0) {
         if (bg) {

@@ -37,22 +37,35 @@ static inline void lcr3(uint32 v)
  * instruction following the CR3 reload still executes (we drop the
  * identity map immediately afterwards by zeroing PDE 0).
  */
+/* Static page tables for the kernel higher-half mapping. Each table
+ * covers 4 MiB; PHYSTOP / 4 MiB = 8 tables for 32 MiB. Using 4 KiB
+ * pages (not PSE 4 MiB pages) so we work on any CPU from the 386
+ * onward — the 486 doesn't have CR4 and can't do PSE at all. */
+#define KPGTAB_COUNT (PHYSTOP / 0x400000)       /* 8 for 32 MiB */
+static pte_t __attribute__((aligned(4096)))
+    kpgtabs[KPGTAB_COUNT][1024];
+
 void vm_init(void)
 {
     /* Zero the page directory. */
     for (int i = 0; i < 1024; i++)
         kpgdir[i] = 0;
 
-    /* Map the high half: VA [KERNBASE..) -> PA [0..PHYSTOP) using 4 MiB pages. */
-    uint32 pa;
-    for (pa = 0; pa < PHYSTOP; pa += 0x400000) {
-        int idx = PDX(KERNBASE + pa);
-        kpgdir[idx] = pa | PTE_P | PTE_W | PTE_PS;
+    /* Fill page tables for the kernel high half:
+       VA [KERNBASE .. KERNBASE+PHYSTOP) → PA [0 .. PHYSTOP). */
+    for (uint32 t = 0; t < KPGTAB_COUNT; t++) {
+        for (int i = 0; i < 1024; i++) {
+            uint32 pa = (uint32)t * 0x400000u + (uint32)i * 0x1000u;
+            kpgtabs[t][i] = pa | PTE_P | PTE_W;
+        }
+        int idx = PDX(KERNBASE) + t;
+        kpgdir[idx] = V2P((uint32)&kpgtabs[t]) | PTE_P | PTE_W;
     }
 
     /* Temporary identity map for the first 4 MiB so the CR3 reload
-       doesn't fault on the next instruction. We zero PDE 0 right after. */
-    kpgdir[0] = 0x00000000 | PTE_P | PTE_W | PTE_PS;
+       doesn't fault on the next instruction. Reuse kpgtabs[0] which
+       already maps PA 0..4 MiB. */
+    kpgdir[0] = V2P((uint32)&kpgtabs[0]) | PTE_P | PTE_W;
 
     lcr3(V2P(kpgdir));
 
@@ -175,22 +188,35 @@ void switchuvm(struct proc *p)
  * otherwise kfree's range check trips a panic. The leaf page tables
  * themselves are always kalloc'd, so they're always freed.
  */
+/* True if a physical address was handed out by kalloc and should
+ * be returned via kfree. Must match the two ranges that kinit
+ * feeds into the free pool:
+ *   1. Reclaimed conventional memory: 0x1000..0x9FFFF
+ *   2. Kernel heap: PGROUNDUP(V2P(__end))..PHYSTOP */
+extern int shlib_is_shared_pa(uint32 pa);
+
+static int is_kalloc_pa(uint32 pa)
+{
+    static uint32 heap_start_pa;
+    if (heap_start_pa == 0)
+        heap_start_pa = PGROUNDUP((uint32)__end) - KERNBASE;
+    if (shlib_is_shared_pa(pa))
+        return 0;   /* shared library text — never free */
+    return (pa >= 0x1000 && pa < 0xA0000) ||
+           (pa >= heap_start_pa && pa < PHYSTOP);
+}
+
 void freevm(pde_t *pgdir)
 {
     if (pgdir == 0)
         return;
-    /* Linker symbol — value is fixed at link time, so cache the
-       physical-address conversion across freevm calls. */
-    static uint32 heap_start_pa;
-    if (heap_start_pa == 0)
-        heap_start_pa = PGROUNDUP((uint32)__end) - KERNBASE;
     for (uint32 i = 0; i < PDX(KERNBASE); i++) {
         if (pgdir[i] & PTE_P) {
             pte_t *pgtab = (pte_t *)P2V(PTE_ADDR(pgdir[i]));
             for (int j = 0; j < 1024; j++) {
                 if (pgtab[j] & PTE_P) {
                     uint32 pa = PTE_ADDR(pgtab[j]);
-                    if (pa >= heap_start_pa && pa < PHYSTOP)
+                    if (is_kalloc_pa(pa))
                         kfree(P2V(pa));
                 }
             }
@@ -270,25 +296,46 @@ uint32 uvmdealloc(pde_t *pgdir, uint32 oldsz, uint32 newsz)
 /*
  * copyuvm - Duplicate a user address space (used by fork()).
  */
-pde_t *copyuvm(pde_t *parent, uint32 sz)
+pde_t *copyuvm(pde_t *parent)
 {
     pde_t *child = setupkvm();
     if (!child)
         return 0;
 
-    for (uint32 a = 0; a < sz; a += 4096) {
-        pte_t *pte = walk(parent, USER_BASE + a, 0);
-        if (!pte || !(*pte & PTE_P))
+    /* Walk every mapped user page (PDE 0..767) rather than just
+       [USER_BASE, USER_BASE+sz).  This picks up the shared library
+       at 0x300000 which lives below USER_BASE.  Shared library text
+       pages are mapped to the SAME physical page (no copy), since
+       they're read-only and already reference-tracked by shlib.c.
+       Everything else (library data, user code/data/stack) gets a
+       private copy. */
+    for (uint32 i = 0; i < PDX(KERNBASE); i++) {
+        if (!(parent[i] & PTE_P))
             continue;
-        uint32 pa   = PTE_ADDR(*pte);
-        uint32 perm = *pte & 0xFFF;
-        char *mem = (char *)kalloc();
-        if (!mem)
-            goto bad;
-        memmove(mem, P2V(pa), 4096);
-        if (mappages(child, USER_BASE + a, 4096, V2P(mem), perm & ~PTE_P) < 0) {
-            kfree(mem);
-            goto bad;
+        pte_t *pgtab = (pte_t *)P2V(PTE_ADDR(parent[i]));
+        for (int j = 0; j < 1024; j++) {
+            if (!(pgtab[j] & PTE_P))
+                continue;
+            uint32 va   = (i << 22) | ((uint32)j << 12);
+            uint32 pa   = PTE_ADDR(pgtab[j]);
+            uint32 perm = pgtab[j] & 0xFFF;
+
+            if (shlib_is_shared_pa(pa)) {
+                /* Shared library text: map the same physical page. */
+                if (mappages(child, va, 4096, pa, perm & ~PTE_P) < 0)
+                    goto bad;
+            } else {
+                /* Private page: allocate a copy. */
+                char *mem = (char *)kalloc();
+                if (!mem)
+                    goto bad;
+                memmove(mem, P2V(pa), 4096);
+                if (mappages(child, va, 4096, V2P((uint32)mem),
+                             perm & ~PTE_P) < 0) {
+                    kfree(mem);
+                    goto bad;
+                }
+            }
         }
     }
     return child;

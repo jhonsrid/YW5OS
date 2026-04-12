@@ -1,6 +1,6 @@
 # Framebuffer Graphics
 
-The kernel sits in VGA text mode 3 (80×25 colour text at `0xB8000`) by default. User programs that want pixel graphics call `fbmap()` to switch the card to Mode 13h (320×200×8, linear at `0xA0000`) and get the framebuffer mapped into their address space:
+The kernel sits in VGA text mode 3 (80x25 colour text at `0xB8000`) by default. User programs that want pixel graphics call `fbmap()` to switch the card to Mode 13h (320x200x8, linear at `0xA0000`) and get the framebuffer mapped into their address space:
 
 ```bash
 $ gfxtest    # Color bars, rects, circles, lines — static test pattern

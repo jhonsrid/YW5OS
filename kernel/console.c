@@ -1,18 +1,17 @@
 /*
- * console.c - Line-buffered console (full version)
+ * console.c - Line-buffered console
  *
- * Input: PS/2 + UART RX interrupts feed console_intr().
+ * Input: PS/2 keyboard interrupts feed console_intr().
  *        Special keys: backspace, Ctrl-U (kill line), Ctrl-D (EOF).
  *        Reader sleeps until a full line (or EOF) is available.
  *
- * Output: direct UART write.
+ * Output: VGA text mode at 0xB8000.
  */
 
 #include "types.h"
 #include "x86.h"
 #include "fs.h"
 #include "file.h"
-#include "uart.h"
 #include "proc.h"
 #include "printf.h"
 
@@ -48,29 +47,15 @@ extern void vga_text_write(const char *s, int n);
 static void consputc(int c)
 {
     if (c == BACKSPACE) {
-        uart_putc('\b'); uart_putc(' '); uart_putc('\b');
         vga_text_putc('\b');
         return;
     }
-    if (c == '\n')
-        uart_putc('\r');
-    uart_putc((char)c);
     vga_text_putc(c);
 }
 
 int consolewrite(int user, char *src, int n)
 {
     (void)user;
-    /* UART is per-byte (with \r before \n) — terminal handles its
-     * own redraw, no flicker concern there. VGA goes via the batch
-     * write so the software cursor only erases/redraws once per
-     * console write instead of once per character. */
-    for (int i = 0; i < n; i++) {
-        char c = src[i];
-        if (c == '\n')
-            uart_putc('\r');
-        uart_putc(c);
-    }
     vga_text_write(src, n);
     return n;
 }
@@ -79,6 +64,15 @@ int consoleread(int user, char *dst, int n)
 {
     (void)user;
     cons.rawmode = 0;
+
+    /* If a foreground process has been established (console_fg_pid != 0)
+       and the caller is NOT it, return 0 (EOF) immediately. This
+       prevents background processes from blocking on console input
+       forever — they just see end-of-file and exit, freeing their
+       memory. Similar to Unix SIGTTIN but without signals. */
+    if (console_fg_pid > 0 && curproc && curproc->pid != console_fg_pid)
+        return 0;
+
     if (curproc)
         console_fg_pid = curproc->pid;
     int target = n;

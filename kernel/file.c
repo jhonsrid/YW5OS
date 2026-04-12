@@ -9,7 +9,6 @@
 #include "log.h"
 #include "pipe.h"
 #include "printf.h"
-#include "uart.h"
 #include "string.h"
 #include "net.h"
 #include "hostfs.h"

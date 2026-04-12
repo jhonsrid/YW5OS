@@ -1,26 +1,18 @@
 /*
  * boot1.S - YW5OS stage 1 bootloader (MBR, sector 0).
  *
- * Loaded by the BIOS at physical 0000:7C00 in 16-bit real mode with
- * DL = BIOS drive number. Must end with the 0x55 0xAA signature at
- * offset 510, total size <= 512 bytes.
+ * Loaded by the BIOS at 0000:7C00, DL = drive number. Must fit in
+ * 510 bytes + 0x55AA signature = 512 bytes.
  *
- * Job: load stage 2 (boot2.bin) from sectors 1..N of the boot disk
- * to physical 0x7E00 (immediately after this MBR), then far-jump to
- * it, preserving DL so stage 2 can keep using the BIOS drive number.
+ * Job: load boot2 (32 sectors starting at LBA 1) to 0x7E00, then
+ * far-jump to it. Two read paths:
  *
- * Disk reads use BIOS int 13h AH=42h (extended LBA), which is required
- * for any disk that may be larger than the legacy CHS geometry can
- * address. We probe AH=41h for LBA-extensions support and refuse to
- * boot if missing — every PC from the late 90s onwards (and certainly
- * QEMU and 86Box) supports it.
+ *   1. LBA (int 13h AH=42h) — probed first, fast, used by modern
+ *      BIOSes, QEMU, and most 86Box Pentium-era machines.
  *
- * Memory layout at the moment of the far-jump:
- *   0x0000:7C00  this MBR (just-executed code)
- *   0x0000:7E00  boot2.bin loaded here
- *   0x0000:7C00  initial SP (stack grows down past the MBR)
- *
- * Stage 2 expects DL = boot drive number on entry.
+ *   2. CHS fallback (int 13h AH=02h) — one sector at a time with
+ *      LBA→CHS conversion using geometry from AH=08h. Works on
+ *      486-era BIOSes that lack EDD (Extended Disk Drive) support.
  */
 
 .code16
@@ -36,39 +28,105 @@ _start:
     cld
     sti
 
-    /* Save BIOS drive number for the int-13h calls below and for
-       handing off to stage 2. */
+    /* Save BIOS drive number. */
     movb    %dl, drive
 
-    /* Probe int 13h LBA extensions: AH=41h, BX=55AAh, DL=drive.
-       On success: CF=0, BX=AA55h, CX bit 0 = packet-access support. */
+    /* ---- Try LBA extensions first -------------------------------- */
     movb    $0x41, %ah
     movw    $0x55AA, %bx
     int     $0x13
-    jc      no_lba
+    jc      chs_fallback
     cmpw    $0xAA55, %bx
-    jne     no_lba
+    jne     chs_fallback
     testb   $0x01, %cl
-    jz      no_lba
+    jz      chs_fallback
 
-    /* Read 32 sectors starting at LBA 1 to physical 0:7E00. */
+    /* LBA read: 32 sectors at LBA 1 → 0:7E00. */
     movw    $dap, %si
     movb    drive, %dl
     movb    $0x42, %ah
     int     $0x13
     jc      read_fail
 
-    /* Hand off to stage 2 with DL = drive number. */
     movb    drive, %dl
     ljmp    $0x0000, $0x7E00
 
-no_lba:
-    movb    $'L', %al
-    jmp     panic
+    /* ---- CHS fallback -------------------------------------------- *
+     *
+     * Read 32 sectors one at a time with LBA→CHS conversion. The
+     * geometry (SPT and heads) is compiled in from the Makefile's
+     * DISK_SPT / DISK_HEAD so we don't need AH=08h, which some
+     * 486-era BIOSes don't implement reliably for hard disks.
+     */
+chs_fallback:
+    /* Reset the disk system — some 486-era BIOSes need this after
+       a failed AH=41h LBA probe, or simply before the first CHS
+       read, to put the controller in a known state. */
+    xorw    %ax, %ax            /* AH=00h: Reset Disk System */
+    movb    drive, %dl
+    int     $0x13
+
+    /* Ensure segment registers are clean for AH=02h reads. The
+       failed LBA probe or the reset may have clobbered ES. */
+    xorw    %ax, %ax
+    movw    %ax, %es
+    movw    %ax, %ds
+
+    movw    $DISK_SPT, spt
+    movw    $DISK_HEAD, nheads
+
+    movw    $0x7E00, buf_ptr      /* destination pointer */
+    movw    $1, cur_lba           /* start at LBA 1 */
+    movw    $32, remaining        /* 32 sectors to load */
+
+chs_loop:
+    /* LBA → CHS conversion:
+       temp = LBA / SPT            cylinder×heads + head offset
+       sector = (LBA % SPT) + 1    (CHS sectors are 1-based)
+       head = temp % heads
+       cylinder = temp / heads */
+    movw    cur_lba, %ax
+    xorw    %dx, %dx
+    divw    spt                 /* AX = temp, DX = LBA % SPT */
+    movb    %dl, %cl            /* CL = sector (will +1 below) */
+    incb    %cl                 /* sectors are 1-based */
+    xorw    %dx, %dx
+    divw    nheads              /* AX = cylinder, DX = head */
+    movb    %al, %ch            /* CH = cylinder low 8 bits */
+    movb    %dl, %dh            /* DH = head */
+    /* CL bits 7:6 = cylinder bits 9:8 — zero for our <1024 disk */
+
+    movb    $3, retries           /* 3 attempts per sector */
+retry:
+    movw    buf_ptr, %bx         /* reload BX every iteration —
+                                    some BIOSes clobber it */
+    movb    $0x02, %ah          /* AH=02h: Read Sectors */
+    movb    $1, %al             /* 1 sector */
+    movb    drive, %dl
+    int     $0x13
+    jnc     read_ok
+    /* Reset + retry on error (standard bootloader practice). */
+    decb    retries
+    jz      read_fail
+    xorw    %ax, %ax            /* AH=00h: Reset */
+    movb    drive, %dl
+    int     $0x13
+    jmp     retry
+read_ok:
+    addw    $512, buf_ptr
+    incw    cur_lba
+    decw    remaining
+    jnz     chs_loop
+
+    /* Done — hand off to boot2. */
+    movb    drive, %dl
+    ljmp    $0x0000, $0x7E00
+
+    /* ---- Error handlers ------------------------------------------ */
 read_fail:
     movb    $'R', %al
+    jmp     panic
 panic:
-    /* BIOS teletype: AH=0Eh, AL=char, BH=page, BL=color */
     movb    $0x0E, %ah
     movw    $0x0007, %bx
     int     $0x10
@@ -76,16 +134,26 @@ hang:
     hlt
     jmp     hang
 
-/* Disk Address Packet for int 13h AH=42h. */
+    /* ---- Data ---------------------------------------------------- */
 .align 4
 dap:
-    .byte   0x10            /* size of packet                   */
-    .byte   0x00            /* reserved                         */
-    .word   32              /* number of sectors to transfer    */
-    .word   0x7E00          /* destination offset               */
-    .word   0x0000          /* destination segment              */
-    .long   1               /* starting LBA (low  32 bits)      */
-    .long   0               /* starting LBA (high 32 bits)      */
+    .byte   0x10            /* size of packet               */
+    .byte   0x00            /* reserved                     */
+    .word   32              /* sectors to transfer           */
+    .word   0x7E00          /* destination offset            */
+    .word   0x0000          /* destination segment           */
+    .long   1               /* starting LBA (low 32 bits)    */
+    .long   0               /* starting LBA (high 32 bits)   */
 
-drive:
-    .byte   0
+drive:      .byte   0
+
+/* These are stored as words (high byte zero) so `divw` can use
+   them directly.  We write the low byte via `movb ..., spt` etc.
+   and the high byte stays 0 from the .word 0 initialiser. */
+.align 2
+spt:        .word   0       /* sectors per track */
+nheads:     .word   0       /* number of heads */
+cur_lba:    .word   0
+remaining:  .word   0
+buf_ptr:    .word   0
+retries:    .byte   0

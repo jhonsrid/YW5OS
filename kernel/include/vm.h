@@ -43,5 +43,5 @@ pde_t *uvmcreate(void);
 void   uvmfree(pde_t *pgdir, uint32 sz);
 uint32 uvmalloc(pde_t *pgdir, uint32 oldsz, uint32 newsz);
 uint32 uvmdealloc(pde_t *pgdir, uint32 oldsz, uint32 newsz);
-pde_t *copyuvm(pde_t *parent, uint32 sz);
+pde_t *copyuvm(pde_t *parent);
 int    mappages(pde_t *pgdir, uint32 va, uint32 size, uint32 pa, uint32 perm);
