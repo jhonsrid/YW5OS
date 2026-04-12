@@ -501,19 +501,19 @@ static uint32 exec_size(struct exec_src *src)
 static int loadseg(pde_t *pgdir, uint32 vaddr, struct exec_src *src,
                    uint32 offset, uint32 filesz, uint32 memsz, uint32 perm)
 {
-    for (uint32 off = 0; off < memsz; off += 4096) {
+    for (uint32 off = 0; off < memsz; off += PAGE_SIZE) {
         char *page = (char *)kalloc();
         if (!page) return -1;
-        memset(page, 0, 4096);
+        memset(page, 0, PAGE_SIZE);
         if (off < filesz) {
-            uint32 n = 4096;
+            uint32 n = PAGE_SIZE;
             if (filesz - off < n) n = filesz - off;
             if (exec_read(src, page, offset + off, (int)n) != (int)n) {
                 kfree(page);
                 return -1;
             }
         }
-        if (mappages(pgdir, vaddr + off, 4096, V2P(page), perm) < 0) {
+        if (mappages(pgdir, vaddr + off, PAGE_SIZE, V2P(page), perm) < 0) {
             kfree(page);
             return -1;
         }
@@ -521,8 +521,6 @@ static int loadseg(pde_t *pgdir, uint32 vaddr, struct exec_src *src,
     return 0;
 }
 
-#define PGROUNDUP_(a)   (((a) + 4095u) & ~4095u)
-#define PGROUNDDOWN_(a) ((a) & ~4095u)
 
 /* Cheap check that a user VA is at least within the user's allocated
    range. Doesn't catch unmapped pages within range, but rejects obvious
@@ -718,8 +716,8 @@ static int sys_exec(const char *path, char **argv)
                 goto bad;
             if (ph.type != PT_LOAD || ph.memsz == 0) continue;
 
-            uint32 va_start = PGROUNDDOWN_(ph.vaddr);
-            uint32 va_end   = PGROUNDUP_(ph.vaddr + ph.memsz);
+            uint32 va_start = PGROUNDDOWN(ph.vaddr);
+            uint32 va_end   = PGROUNDUP(ph.vaddr + ph.memsz);
             uint32 file_off = ph.off - (ph.vaddr - va_start);
             uint32 file_sz  = ph.filesz + (ph.vaddr - va_start);
             uint32 mem_sz   = va_end - va_start;
@@ -731,7 +729,7 @@ static int sys_exec(const char *path, char **argv)
         }
     } else {
         entry_addr = USER_BASE;
-        end_addr   = USER_BASE + PGROUNDUP_(filesz);
+        end_addr   = USER_BASE + PGROUNDUP(filesz);
         if (loadseg(newpg, USER_BASE, &src, 0, filesz, filesz, perm) < 0)
             goto bad;
     }
@@ -753,7 +751,7 @@ static int sys_exec(const char *path, char **argv)
 
     /* Stack pages above the loaded image. */
     #define EXEC_STACK_PAGES 4
-    uint32 stackbase = PGROUNDUP_(end_addr);
+    uint32 stackbase = PGROUNDUP(end_addr);
     void *stack_pa[EXEC_STACK_PAGES];
     for (int i = 0; i < EXEC_STACK_PAGES; i++) {
         stack_pa[i] = kalloc();
@@ -761,16 +759,16 @@ static int sys_exec(const char *path, char **argv)
             for (int j = 0; j < i; j++) kfree(stack_pa[j]);
             goto bad;
         }
-        memset(stack_pa[i], 0, 4096);
-        if (mappages(newpg, stackbase + i * 4096, 4096,
+        memset(stack_pa[i], 0, PAGE_SIZE);
+        if (mappages(newpg, stackbase + i * PAGE_SIZE, PAGE_SIZE,
                      V2P(stack_pa[i]), perm) < 0) {
             for (int j = 0; j <= i; j++) kfree(stack_pa[j]);
             goto bad;
         }
     }
 
-    uint32 sp     = stackbase + EXEC_STACK_PAGES * 4096;
-    uint32 newsz  = end_addr - USER_BASE + EXEC_STACK_PAGES * 4096;
+    uint32 sp     = stackbase + EXEC_STACK_PAGES * PAGE_SIZE;
+    uint32 newsz  = end_addr - USER_BASE + EXEC_STACK_PAGES * PAGE_SIZE;
 
     /* Translate a user VA within the stack to a kernel pointer into
        the appropriate kalloc'd backing page. */
@@ -1404,8 +1402,8 @@ void syscall(struct trapframe *tf)
         }
 
         uint32 fb_va = 0xA0000000u;
-        for (uint32 off = 0; off < VGA_MEMORY_SIZE; off += 4096) {
-            if (mappages(curproc->pgdir, fb_va + off, 4096,
+        for (uint32 off = 0; off < VGA_MEMORY_SIZE; off += PAGE_SIZE) {
+            if (mappages(curproc->pgdir, fb_va + off, PAGE_SIZE,
                          VGA_MEMORY_PHYS + off,
                          PTE_W | PTE_U | PTE_PCD) < 0) {
                 tf->eax = (uint32)-1;
