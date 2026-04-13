@@ -14,10 +14,20 @@
 
 static void fmt_stamp(uint32 epoch, char *out, int tz_offset)
 {
+    if (epoch == 0) {
+        sprintf(out, "boot    ");
+        return;
+    }
     long local = (long)epoch + tz_offset * 3600;
     if (local < 0) local = 0;
-    int secs = (int)(local % 86400);
-    sprintf(out, "%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60);
+
+    struct {
+        int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, tm_year;
+        int tm_wday, tm_yday, tm_isdst;
+    } *tm = localtime(&local);
+
+    sprintf(out, "%02d:%02d:%02d",
+            tm->tm_hour, tm->tm_min, tm->tm_sec);
 }
 
 int main(int argc, char **argv)

@@ -480,6 +480,8 @@ int main(int argc, char *argv[])
         iappend(epoch_inum, tbuf, strlen(tbuf));
         printf("mkfs:   epoch=%s\n", tbuf);
     }
+    /* Add /etc/autoexec.txt (boot services) */
+    mkfs_addfile(etcdir, "autoexec.txt", "etc/autoexec.txt");
 
     /* Add README.md to root */
     mkfs_addfile(rootino, "README.md", "README.md");

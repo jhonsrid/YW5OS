@@ -1,0 +1,2 @@
+# Services to launch at boot (one per line)
+/bin/telnetd

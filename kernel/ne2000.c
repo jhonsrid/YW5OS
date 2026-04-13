@@ -280,6 +280,18 @@ int ne2000_send(struct pbuf *p)
     outb(NE_TBCR0, nbytes        & 0xFF);
     outb(NE_TBCR1, (nbytes >> 8) & 0xFF);
     cmd(CR_STA | CR_TXP | CR_RD2);
+
+    /* Wait for TX completion and ACK the ISR bit. On some emulators
+     * (86Box), leaving ISR_PTX unacknowledged blocks subsequent RX
+     * interrupts. Since TX is fast on emulated hardware, the busy-
+     * wait is brief. */
+    for (int i = 0; i < 100000; i++) {
+        uint8 isr = inb(NE_ISR);
+        if (isr & (ISR_PTX | ISR_TXE)) {
+            outb(NE_ISR, isr & (ISR_PTX | ISR_TXE));
+            break;
+        }
+    }
     return 0;
 }
 

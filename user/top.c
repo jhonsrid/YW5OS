@@ -61,10 +61,8 @@ int main(int argc, char **argv)
         /* Compute total busy ticks for the idle% line. */
         uint32 total_busy = 0;
 
-        printf("\x1b[H\x1b[J");
-        printf("  PID  STATE   CPU%%  MEM(K) NAME\n");
-        printf("  ---  ------  ----  ------ ----\n");
-
+        /* First pass: compute total busy ticks. */
+        uint32 deltas[MAX_PROCS];
         for (int i = 0; i < ncur; i++) {
             uint32 old_ticks = 0;
             for (int j = 0; j < nprev; j++) {
@@ -73,11 +71,21 @@ int main(int argc, char **argv)
                     break;
                 }
             }
-            uint32 delta = cur[i].cpu_ticks - old_ticks;
-            total_busy += delta;
-            uint32 pct = (delta * 100) / elapsed_ticks;
-            if (pct > 100) pct = 100;
+            deltas[i] = cur[i].cpu_ticks - old_ticks;
+            total_busy += deltas[i];
+        }
 
+        uint32 idle_pct = 100 - (total_busy * 100) / elapsed_ticks;
+        if (total_busy > elapsed_ticks) idle_pct = 0;
+
+        printf("\x1b[2J\x1b[H");
+        printf("  PID  STATE   CPU%%  MEM(K) NAME\n");
+        printf("  ---  ------  ----  ------ ----\n");
+        printf("    0  idle    %3u%%         [kernel]\n", idle_pct);
+
+        for (int i = 0; i < ncur; i++) {
+            uint32 pct = (deltas[i] * 100) / elapsed_ticks;
+            if (pct > 100) pct = 100;
             printf("  %3d  %s  %3u%%  %5u  %s\n",
                    cur[i].pid,
                    state_name(cur[i].state),
@@ -85,10 +93,6 @@ int main(int argc, char **argv)
                    cur[i].sz / 1024,
                    cur[i].name);
         }
-
-        uint32 idle_pct = 100 - (total_busy * 100) / elapsed_ticks;
-        if (total_busy > elapsed_ticks) idle_pct = 0;
-        printf("  ---  idle    %3u%%\n", idle_pct);
 
         memmove(prev, cur, ncur * sizeof(cur[0]));
         nprev = ncur;

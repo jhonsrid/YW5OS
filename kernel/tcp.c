@@ -44,12 +44,14 @@ enum tcp_state {
 #define RX_BUF_SIZE  8192
 #define ACCEPT_Q_SIZE 8
 
-/* Retransmit slot per TCB. We track at most one in-flight segment
- * (the most recently sent one with data, SYN or FIN) and resend it
- * if no ACK has arrived by the deadline. Doubling backoff up to a
- * fixed retry cap, after which we abort the connection. */
-#define RT_SEG_MAX      1500
-#define RTO_INITIAL_MS  1000      /* RFC 6298 §2.1 default */
+/* Retransmit: tx_buf holds ALL unACK'd + unsent data. tx_sent is
+ * how many bytes have been transmitted (but not yet ACK'd). On
+ * retransmit we resend from tx_buf[0..tx_sent]. When an ACK
+ * arrives, confirmed bytes are removed from the front. */
+#define TCP_MSS         1400    /* max TCP payload per segment (conservative) */
+#define RTO_INITIAL_MS  50        /* aggressive; 86Box NE2000 has consistent
+                                     first-send delays where retransmit
+                                     always succeeds immediately */
 #define RT_MAX_ATTEMPTS 6
 
 struct tcb {
@@ -67,20 +69,20 @@ struct tcb {
     uint32  rcv_nxt;
 
     uint8   tx_buf[TX_BUF_SIZE];
-    int     tx_len;
+    int     tx_len;         /* total bytes in tx_buf (unACK'd + unsent) */
+    int     tx_sent;        /* bytes already transmitted (awaiting ACK) */
     uint8   rx_buf[RX_BUF_SIZE];
     int     rx_len;
 
     int     peer_closed;
+    int     ack_needed;     /* deferred ACK -- sent from process context */
 
-    /* Retransmit slot. */
-    int     rt_pending;
-    uint8   rt_flags;
-    uint32  rt_seq;
-    int     rt_len;
-    uint8   rt_buf[RT_SEG_MAX];
+    /* Retransmit state. */
+    uint32  rt_seq;         /* sequence number of tx_buf[0] */
     uint32  rt_deadline_us;
     int     rt_attempts;
+    uint8   rt_syn_pending; /* SYN needs retransmit */
+    uint8   rt_fin_pending; /* FIN needs retransmit */
 
     /* For connection TCBs spawned by a listener: pointer back to
      * the listener so we know whose accept queue to wake. NULL for
@@ -237,19 +239,11 @@ static void tcp_send(struct tcb *t, uint8 flags, const void *data, int data_len)
     uint32 seq = t->snd_nxt;
     tcp_emit(t, seq, flags, data, data_len);
 
-    /* Arm the retransmit slot for any segment that consumes a
-     * sequence number (SYN, FIN, or data). Pure ACKs aren't
-     * retransmitted -- we'll send a fresh ACK on the next event. */
-    int needs_rt = (flags & (TCP_SYN | TCP_FIN)) || data_len > 0;
-    if (needs_rt) {
-        t->rt_pending     = 1;
-        t->rt_flags       = flags;
-        t->rt_seq         = seq;
-        t->rt_len         = data_len;
-        if (data_len > 0 && data_len <= RT_SEG_MAX)
-            memmove(t->rt_buf, data, data_len);
-        else if (data_len > RT_SEG_MAX)
-            t->rt_len = RT_SEG_MAX;     /* truncate (shouldn't happen) */
+    /* Arm retransmit timer. Data retransmit uses tx_buf directly
+     * (no separate copy). SYN/FIN are flagged separately. */
+    if (flags & TCP_SYN) t->rt_syn_pending = 1;
+    if (flags & TCP_FIN) t->rt_fin_pending = 1;
+    if (data_len > 0 || (flags & (TCP_SYN | TCP_FIN))) {
         t->rt_deadline_us = uptime_us() + (uint32)RTO_INITIAL_MS * 1000u;
         t->rt_attempts    = 0;
     }
@@ -261,23 +255,40 @@ static void tcp_send(struct tcb *t, uint8 flags, const void *data, int data_len)
 
 static void tcp_resend(struct tcb *t)
 {
-    if (!t->rt_pending)
-        return;
-    tcp_emit(t, t->rt_seq, t->rt_flags, t->rt_buf, t->rt_len);
-    klog("tcp", "retransmit (attempt %d, seq %u, len %d, flags 0x%x)",
-           t->rt_attempts + 1, t->rt_seq, t->rt_len, t->rt_flags);
+    /* Retransmit all sent-but-unACK'd data in MSS-sized segments. */
+    if (t->tx_sent > 0) {
+        /* Only log repeated retransmits (attempt 2+). Attempt 1 is
+           usually just SLIRP's delayed ACK and always succeeds. */
+        if (t->rt_attempts > 0)
+            klog("tcp", "retransmit %d bytes (attempt %d, port %u)",
+                 t->tx_sent, t->rt_attempts + 1, t->local_port);
+        int off = 0;
+        while (off < t->tx_sent) {
+            int chunk = t->tx_sent - off;
+            if (chunk > TCP_MSS) chunk = TCP_MSS;
+            tcp_emit(t, t->rt_seq + off, TCP_ACK | TCP_PSH,
+                     t->tx_buf + off, chunk);
+            off += chunk;
+        }
+    }
+    if (t->rt_syn_pending)
+        tcp_emit(t, t->iss, TCP_SYN, 0, 0);
+    if (t->rt_fin_pending)
+        tcp_emit(t, t->snd_nxt - 1, TCP_FIN | TCP_ACK, 0, 0);
 }
 
 /* Called from the timer IRQ at ~10 Hz. Walks all TCBs and resends
- * the in-flight segment of any whose deadline has passed. After
- * RT_MAX_ATTEMPTS the connection is declared dead and the TCB is
- * freed (waking any blocked socket calls). */
+ * unACK'd data for any whose deadline has passed. After
+ * RT_MAX_ATTEMPTS the connection is declared dead. */
 void tcp_tick(void)
 {
     uint32 now = uptime_us();
     for (int i = 0; i < NTCB; i++) {
         struct tcb *t = &tcb_pool[i];
-        if (!t->in_use || !t->rt_pending)
+        if (!t->in_use)
+            continue;
+        /* Nothing to retransmit? */
+        if (t->tx_sent == 0 && !t->rt_syn_pending && !t->rt_fin_pending)
             continue;
         if ((int32)(now - t->rt_deadline_us) < 0)
             continue;
@@ -297,38 +308,38 @@ void tcp_tick(void)
     }
 }
 
-static void tcp_clear_rt(struct tcb *t)
+/* Remove ACK'd bytes from the front of tx_buf. */
+static void tcp_ack_data(struct tcb *t, uint32 ack)
 {
-    t->rt_pending  = 0;
-    t->rt_flags    = 0;
-    t->rt_len      = 0;
+    int acked = (int)(ack - t->rt_seq);
+    if (acked <= 0) return;
+    if (acked > t->tx_sent) acked = t->tx_sent;
+    if (acked > t->tx_len)  acked = t->tx_len;
+
+    /* Slide the buffer forward. */
+    memmove(t->tx_buf, t->tx_buf + acked, t->tx_len - acked);
+    t->tx_len  -= acked;
+    t->tx_sent -= acked;
+    t->rt_seq  += acked;
     t->rt_attempts = 0;
-    wakeup(&t->tx_buf);  /* unblock flush waiting for ACK */
+    /* Reset the retransmit timer since we got progress. */
+    if (t->tx_sent > 0)
+        t->rt_deadline_us = uptime_us() + (uint32)RTO_INITIAL_MS * 1000u;
+    wakeup(&t->tx_buf);
 }
 
-/* Flush pending TX data. When called from process context (curproc
- * != NULL), waits for any in-flight retransmit to be ACK'd first so
- * we don't overwrite the single retransmit slot. When called from
- * IRQ context (tcp_input), sends immediately -- the retransmit slot
- * may be overwritten, but that's better than panicking on sleep. */
 static void tcp_flush_tx(struct tcb *t)
 {
     if (t->state != TCP_ESTABLISHED && t->state != TCP_CLOSE_WAIT)
         return;
-    if (t->tx_len == 0)
-        return;
-    if (curproc) {
-        while (t->rt_pending) {
-            if (t->state != TCP_ESTABLISHED && t->state != TCP_CLOSE_WAIT)
-                return;
-            if (curproc->killed || curproc->pending_sig)
-                return;
-            sleep(&t->tx_buf);
-        }
+    /* Send unsent data in MSS-sized segments. */
+    while (t->tx_sent < t->tx_len) {
+        int unsent = t->tx_len - t->tx_sent;
+        int chunk = unsent < TCP_MSS ? unsent : TCP_MSS;
+        tcp_send(t, TCP_ACK | TCP_PSH,
+                 t->tx_buf + t->tx_sent, chunk);
+        t->tx_sent += chunk;
     }
-    tcp_send(t, TCP_ACK | TCP_PSH, t->tx_buf, t->tx_len);
-    t->tx_len = 0;
-    wakeup(&t->tx_buf);
 }
 
 /* ---- Init ----------------------------------------------------- */
@@ -412,10 +423,13 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
             return;
         t->irs         = seq;
         t->rcv_nxt     = seq + 1;
-        t->iss         = 0x12345678;
+        t->iss         = uptime_us();
         t->snd_una     = t->iss;
         t->snd_nxt     = t->iss;
         t->snd_wnd     = ntohs(th->window);
+        t->tx_len      = 0;
+        t->tx_sent     = 0;
+        t->rt_seq      = t->iss;
 
         klog("tcp", "SYN from %d.%d.%d.%d:%d (parent listener port %d)",
                (src_ip >> 24) & 0xFF, (src_ip >> 16) & 0xFF,
@@ -437,7 +451,8 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
         t->snd_una = ack;
         t->snd_wnd = ntohs(th->window);
         t->state   = TCP_ESTABLISHED;
-        tcp_clear_rt(t);    /* SYN was acked */
+        t->rt_syn_pending = 0;  /* SYN was acked */
+        t->rt_seq = t->snd_una;
         klog("tcp", "SYN+ACK received, ESTABLISHED");
         tcp_send(t, TCP_ACK, 0, 0);
         wakeup(&t->state);
@@ -452,7 +467,8 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
         t->snd_una = ack;
         t->snd_wnd = ntohs(th->window);
         t->state   = TCP_ESTABLISHED;
-        tcp_clear_rt(t);    /* SYN+ACK was acked */
+        t->rt_syn_pending = 0;  /* SYN+ACK was acked */
+        t->rt_seq = t->snd_una;
         klog("tcp", "ESTABLISHED");
 
         if (t->parent) {
@@ -485,15 +501,13 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
             }
             t->snd_wnd = ntohs(th->window);
 
-            /* If this ACK covers the whole in-flight segment,
-               clear the retransmit slot. */
-            if (t->rt_pending) {
-                uint32 rt_end = t->rt_seq + t->rt_len;
-                if (t->rt_flags & TCP_SYN) rt_end++;
-                if (t->rt_flags & TCP_FIN) rt_end++;
-                if ((int32)(ack - rt_end) >= 0)
-                    tcp_clear_rt(t);
-            }
+            /* Remove ACK'd data from tx_buf. */
+            tcp_ack_data(t, ack);
+
+            /* Clear FIN retransmit if ACK'd. */
+            if (t->rt_fin_pending &&
+                (int32)(ack - t->snd_nxt) >= 0)
+                t->rt_fin_pending = 0;
         }
 
         if (data_len > 0 && t->state == TCP_ESTABLISHED &&
@@ -545,11 +559,15 @@ void tcp_input(struct pbuf *p, uint32 src_ip)
             wakeup(&t->state);
         }
 
-        if (t->tx_len > 0) {
-            tcp_flush_tx(t);
-        } else if (data_len > 0 || (flags & (TCP_FIN | TCP_SYN))) {
+        /* Don't send from IRQ context -- NE2000 Remote DMA conflicts
+           with RX ring processing on some emulators (86Box). Instead
+           set a flag; tcp_socket_read sends the ACK from process
+           context, and tcp_socket_write piggybacks it on data.
+           For FIN, send immediately (connection teardown is rare). */
+        if (flags & TCP_FIN)
             tcp_send(t, TCP_ACK, 0, 0);
-        }
+        else
+            t->ack_needed = 1;
         return;
     }
 
@@ -631,12 +649,14 @@ int tcp_socket_connect(struct tcb *t, uint32 dst_ip, uint16 dst_port)
 
     t->remote_ip   = dst_ip;
     t->remote_port = dst_port;
-    t->iss         = 0x12345678;
+    t->iss         = uptime_us();
     t->snd_una     = t->iss;
     t->snd_nxt     = t->iss;
     t->rcv_nxt     = 0;
     t->snd_wnd     = 0;
     t->tx_len      = 0;
+    t->tx_sent     = 0;
+    t->rt_seq      = t->iss;
     t->rx_len      = 0;
     t->peer_closed = 0;
     t->parent      = 0;
@@ -669,6 +689,15 @@ int tcp_socket_read(struct tcb *t, char *dst, int n)
             return 0;
         if (curproc && (curproc->killed || curproc->pending_sig))
             return -1;
+        /* Poll the NE2000 before sleeping in case an IRQ was missed
+           or delayed (common on 86Box). This adds negligible overhead
+           but avoids 1-second stalls waiting for the retransmit timer. */
+        extern void ne2000_intr(void);
+        sti();
+        ne2000_intr();
+        cli();
+        if (t->rx_len > 0)
+            break;
         sleep(&t->rx_buf);
     }
 
@@ -678,15 +707,12 @@ int tcp_socket_read(struct tcb *t, char *dst, int n)
     int prev_len = t->rx_len;
     t->rx_len -= copy;
 
-    /* Window update: if draining the buffer just freed a substantial
-     * amount of space, push an ACK so the peer learns about the new
-     * window without having to fall back on a zero-window probe.
-     * Without this, a payload that exactly fills the rx buffer parks
-     * the peer in zero-window state for a full RTO (~1 s) per chunk
-     * -- which is what made hostfs reads of 4 KiB chunks crawl. */
-    int half = RX_BUF_SIZE / 2;
-    if (prev_len >= half && t->rx_len < half &&
+    /* Send deferred ACK from process context. The ISR sets
+     * ack_needed instead of sending directly to avoid NE2000
+     * Remote DMA conflicts with RX ring processing. */
+    if (t->ack_needed &&
         (t->state == TCP_ESTABLISHED || t->state == TCP_CLOSE_WAIT)) {
+        t->ack_needed = 0;
         tcp_send(t, TCP_ACK, 0, 0);
     }
     return copy;
@@ -699,6 +725,7 @@ void tcp_set_tty_pid(struct tcb *t, int pid)
 
 static int tcp_socket_write_raw(struct tcb *t, const char *src, int n)
 {
+    t->ack_needed = 0;  /* ACK piggybacks on data */
     int written = 0;
     while (written < n) {
         while (t->tx_len >= TX_BUF_SIZE) {

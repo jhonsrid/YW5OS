@@ -32,25 +32,52 @@ int main(int argc, char **argv)
         }
     }
 
-    /* System services to launch once at boot, after kernel init has
-       completed but before the interactive shell starts. Each entry
-       is a NULL-terminated argv. Services are fire-and-forget: init
-       will reap their zombies in its wait loop but won't restart
-       them if they exit. */
-    static char *services[][4] = {
-        { "/bin/telnetd", 0 },
-    };
-    int nservices = sizeof(services) / sizeof(services[0]);
-    for (int i = 0; i < nservices; i++) {
-        int spid = fork();
-        if (spid < 0) {
-            printf("init: fork for %s failed\n", services[i][0]);
-            continue;
-        }
-        if (spid == 0) {
-            exec(services[i][0], services[i]);
-            printf("init: exec %s failed\n", services[i][0]);
-            exit(1);
+    /* Launch services listed in /etc/autoexec.txt, one per line.
+       Lines starting with '#' are comments. Services are fire-and-
+       forget: init reaps their zombies but won't restart them. */
+    {
+        int afd = open("/etc/autoexec.txt", O_RDONLY);
+        if (afd >= 0) {
+            char buf[256];
+            char line[128];
+            int lpos = 0;
+            int n;
+            while ((n = read(afd, buf, sizeof(buf))) > 0) {
+                for (int i = 0; i < n; i++) {
+                    if (buf[i] == '\n' || buf[i] == '\r') {
+                        line[lpos] = 0;
+                        /* Skip empty lines and comments. */
+                        if (lpos > 0 && line[0] != '#') {
+                            int spid = fork();
+                            if (spid < 0) {
+                                printf("init: fork for %s failed\n", line);
+                            } else if (spid == 0) {
+                                char *argv[] = { line, 0 };
+                                exec(line, argv);
+                                printf("init: exec %s failed\n", line);
+                                exit(1);
+                            }
+                        }
+                        lpos = 0;
+                    } else if (lpos < (int)sizeof(line) - 1) {
+                        line[lpos++] = buf[i];
+                    }
+                }
+            }
+            /* Handle last line without trailing newline. */
+            if (lpos > 0 && line[0] != '#') {
+                line[lpos] = 0;
+                int spid = fork();
+                if (spid < 0) {
+                    printf("init: fork for %s failed\n", line);
+                } else if (spid == 0) {
+                    char *argv[] = { line, 0 };
+                    exec(line, argv);
+                    printf("init: exec %s failed\n", line);
+                    exit(1);
+                }
+            }
+            close(afd);
         }
     }
 

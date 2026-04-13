@@ -79,7 +79,7 @@ void trap(struct trapframe *tf)
             if (curproc)
                 curproc->cpu_ticks++;
             timer_wake_sleepers();
-            /* Run TCP retransmit checks at ~10 Hz. */
+            /* Run TCP retransmit checks at 100 Hz (every 10ms). */
             {
                 static int tcp_tick_div;
                 if (++tcp_tick_div >= 10) {
