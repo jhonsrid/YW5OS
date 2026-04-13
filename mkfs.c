@@ -482,6 +482,8 @@ int main(int argc, char *argv[])
     }
     /* Add /etc/autoexec.txt (boot services) */
     mkfs_addfile(etcdir, "autoexec.txt", "etc/autoexec.txt");
+    /* Add /etc/1st.md (welcome message) */
+    mkfs_addfile(etcdir, "1st.md", "etc/1st.md");
 
     /* Add README.md to root */
     mkfs_addfile(rootino, "README.md", "README.md");

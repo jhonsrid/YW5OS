@@ -1286,6 +1286,18 @@ int main(int argc, char **argv)
     if (!interactive)
         write(1, "\x1b[?25h", 6);
 
+    /* Display welcome message on first start. */
+    {
+        int mfd = open("/etc/1st.md", O_RDONLY);
+        if (mfd >= 0) {
+            char mbuf[512];
+            int nr;
+            while ((nr = read(mfd, mbuf, sizeof(mbuf))) > 0)
+                write(1, mbuf, nr);
+            close(mfd);
+        }
+    }
+
     for (;;) {
         /* Reap any background jobs that finished while we were
            idle, and announce them, before drawing the next prompt. */

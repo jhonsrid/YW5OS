@@ -91,8 +91,8 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     if (mb_magic == BOOTINFO_MAGIC && mb_info) {
         struct boot_info *src = (struct boot_info *)(mb_info + 0xC0000000u);
         g_bootinfo = *src;
-        printf("  loader  = yw5os disk bootloader (drive 0x%x)\n",
-               g_bootinfo.boot_drive);
+        //printf("  loader  = yw5os disk bootloader (drive 0x%x)\n",
+        //       g_bootinfo.boot_drive);
         loader_type = 1;
     } else if (mb_magic == MULTIBOOT1_BOOTLOADER_MAGIC && mb_info) {
         struct mb_info_min *mbi = (struct mb_info_min *)(mb_info + 0xC0000000u);
