@@ -704,7 +704,6 @@ int tcp_socket_read(struct tcb *t, char *dst, int n)
     int copy = (n < t->rx_len) ? n : t->rx_len;
     memmove(dst, t->rx_buf, copy);
     memmove(t->rx_buf, t->rx_buf + copy, t->rx_len - copy);
-    int prev_len = t->rx_len;
     t->rx_len -= copy;
 
     /* Send deferred ACK from process context. The ISR sets

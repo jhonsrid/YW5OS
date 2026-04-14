@@ -11,24 +11,35 @@ Programs live in `/bin/`. The shell automatically searches `/bin/` when a bare c
 | `rm file` | Remove a file |
 | `cp src dst` | Copy file (`cp f1 f2 ... dir` for many) |
 | `mv src dst` | Move/rename file (link+unlink within one fs) |
-| `cc src.c -o out` | Convenience wrapper for `tcc` with the on-disk sysroot flags pre-applied |
 | `wc [files...]` | Count lines, words, bytes |
 | `more [file]` | Page through file (Space=next page, Enter=next line, q=quit) |
+| `edit [files...]` | Full-screen text editor (MS-DOS EDIT style). Alt+key for menus, Ctrl-B mark, Ctrl-X/C/V cut/copy/paste, multi-file windows |
 | `date` | Show current date and time |
 | `date -s EPOCH` | Set clock from Unix timestamp |
 | `pwd` | Print working directory |
 | `sleep N` | Sleep for N seconds |
-| `beep [freq] [ms]` | Play a tone through SB16 (default: 440 Hz, 1000 ms) |
-| `play file.wav` | Play a 16-bit stereo WAV file (any rate, resampled to 44.1 kHz) |
-| `memtest` | Test sbrk/malloc/free |
-| `gfxtest` | Draw graphics to framebuffer |
 | `chmod MODE file` | Change file permissions (octal, e.g. 755, 644) |
 | `clear` | Clear the screen |
+| `df` | Show filesystem disk space usage |
+| `du [dir]` | Show disk usage of files/directories |
+| `mem` | Show memory usage breakdown (kernel, user, free) |
 | `ps` | List processes (pid, ppid, state, size, name) |
-| `dmesg [tag]` | Print the kernel ring-buffer log; filter by subsystem tag |
+| `top` | Live CPU usage per process, refreshes every second. Ctrl-C to exit |
+| `time cmd [args]` | Run a command and print elapsed wall-clock time |
+| `dmesg [tag]` | Print kernel ring-buffer log; filter by subsystem tag |
+| `charset` | Display the CP437 character set (console only) |
+| `bench` | CPU benchmark -- integer, memory, branch, and syscall tests. Reports ops/sec for comparing emulator performance |
+| `stress` | Kernel stress test -- hammers syscalls, fork/wait, pipes, malloc/free. Includes memory leak detection. Ctrl-C for report |
 | `ping HOST [count]` | ICMP echo request, prints round-trip times |
-| `echod [port]` | Tiny TCP echo server (default port 23) |
 | `tcpc HOST PORT` | Connect to a TCP service and shovel bytes |
-| `telnetd` | Inetd-style remote shell over TCP (port 23) -- auto-started by init |
+| `telnetd` | Remote shell over TCP (port 23) -- auto-started via /etc/autoexec.txt |
+| `beep [freq] [ms]` | Play a tone through SB16 (default: 440 Hz, 1000 ms) |
+| `play file.wav` | Play a 16-bit stereo WAV file (any rate, resampled to 44.1 kHz) |
+| `vgmplay file.vgm` | Play VGM music files through the OPL3 FM synth |
+| `gfxtest` | VGA Mode 13h graphics test pattern |
+| `bounce` | Spinning checkerboard ball demo (Mode 13h, 60 fps) |
+| `cc src.c -o out` | Convenience wrapper for `tcc` with sysroot flags pre-applied |
+| `tcc` | TCC 0.9.27 C compiler (cross-compiled to i386, self-hosting) |
 | `shutdown` | ACPI S5 power-off |
-| `runtests` | Run automated test suite |
+| `memtest` | Test sbrk/malloc/free |
+| `runtests` | Run automated test suite (126 tests) |

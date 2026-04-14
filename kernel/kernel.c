@@ -105,7 +105,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     } else {
         printf("  loader  = unknown (magic=0x%x)\n", mb_magic);
     }
-    printf("  lower mem: %u KiB upper mem: %u KiB\n",
+    printf("  lower mem: %u KiB, upper mem: %u KiB\n",
            g_bootinfo.mem_lower_kb, g_bootinfo.mem_upper_kb);
 
     vm_init();

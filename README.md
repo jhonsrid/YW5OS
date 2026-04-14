@@ -89,6 +89,10 @@ This is the path that 86Box uses (`make run-86box` prints the path to point its 
 
 disk.img is a CHS compatible disk, 'type 40' in BIOS terms, ie: CHS 820/6/17
 
-PS/2 keyboard input goes to the QEMU window; UART input goes to the controlling terminal. Both feed into the same kernel console queue.
+PS/2 keyboard input goes to the console window.
 
-NOTE: You have to provide your own 'demo.wav' and 'demo.vgm' files (or remove file copy from mkfs.c)
+# 86Box
+86Box config file and NVRAM provided in 86BOX directory. Edit the '86box.cfg' file to contain the full path to 'disk.img', and then import it into 86Box via:
+- 'New Machine'
+- 'Use Existing Configuration'
+- Paste configuration into text box
