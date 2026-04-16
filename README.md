@@ -30,10 +30,8 @@ See DOCUMENTATION directory for further documentation.
 - ACPI S5 shutdown (`shutdown` command)
 - Shell with command execution, pipes, redirection, command history (Up/Down arrows), tab completion, background jobs (`&`), and builtins: `cd`, `export`, `env`, `jobs`, `fg`, `bg`, `kill`, `exit`/`logout`
 - Boot services configured via `/etc/autoexec.txt`
-- Two boot paths: multiboot1 ELF (`make run`) and a custom MBR/stage-2 bootloader on a single 40 MiB disk image (`make run-disk` / 86Box)
-- User programs: echo, cat, ls, cp, mv, mkdir, rm, wc, pwd, sleep, chmod, more, date, clear, df, du, mem, ps, top, time, dmesg, charset, ping, yget, tcpc, tcptest, telnetd, beep, play, vgmplay, gfxtest, bounce, edit, bench, stress, memtest, runtests, shutdown, cc, **tcc**
-- Self-hosting C compiler (TCC 0.9.27 cross-compiled to i386)
-- Automated tests (`make test` or `runtests` from inside the OS -- 126 tests)
+- Two boot paths: custom MBR/stage-2 bootloader on a 40 MiB hard disk image (`make run` / 86Box) and a bootable 1.44 MB floppy image with RAM disk filesystem
+- User programs: echo, cat, ls, cp, mv, mkdir, rm, wc, pwd, sleep, chmod, more, date, clear, df, du, mem, ps, top, time, dmesg, charset, ping, yget, tcpc, tcptest, telnetd, beep, play, vgmplay, gfxtest, bounce, edit, bench, stress, runtests, shutdown
 
 # Hardware requirements
 - Intel 80486SX or above
@@ -41,7 +39,7 @@ See DOCUMENTATION directory for further documentation.
 - IBM VGA controller (or compatible)
 - Soundblaster 16 for sound
 - NE2000 or compatible for networking
-- 2MB memory (only just, 3MB is a more realistic minimum)
+- 4MB minimum when using floppy image (loaded to ramdisk), 3MB minimum when using hard disk
 
 # Limitations
 
@@ -71,11 +69,8 @@ Much better PC experience than QEMU (and sound works). Install from website: htt
 # Building and Running
 
 ```bash
+make clean    # Remove all build artifacts
 make          # Build kernel, user programs, fs.img, and disk.img
-make run      # Multiboot boot: -kernel kernel.elf, fs.img as IDE disk
-make run-disk # BIOS boot: disk.img only (boot1+boot2+kernel-disk.elf+fs)
-make test     # Build, boot, and run automated tests
-make clean    # Remove all build artifacts (preserves user/_tcc)
 ```
 
 `make run` boots the kernel under `qemu-system-i386 -machine pc`, with:
@@ -84,17 +79,29 @@ make clean    # Remove all build artifacts (preserves user/_tcc)
 - An SB16 sound card for `beep`/`play`/`vgmplay`, routed to host speakers via CoreAudio
 - An NE2000 (`ne2k_isa`) NIC on user-mode SLIRP, with QEMU `hostfwd=tcp::2323-10.0.2.15:23` mapping host port 2323 to guest port 23 for telnetd
 
-`make run-disk` boots from `disk.img`, a single 40 MiB image laid out as:
+# Hard disk layout (disk.img)
+
+`disk.img` is a 40 MiB CHS-compatible disk, 'type 40' in BIOS terms (CHS 820/6/17):
+
 - sector 0: `boot1.bin` (MBR + 0xAA55 signature)
 - sectors 1..63: `boot2.bin` (real-mode prelude + ELF-loading bootmain)
-- sectors 64..2047: `kernel-disk.elf` (the kernel built with `FS_LBA_OFFSET=2048`)
-- sectors 2048..: `fs.img` (the same filesystem image as `make run`)
+- sectors 64..2047: `kernel.elf`
+- sectors 2048..: `fs.img` (4 KiB block filesystem)
 
-This is the path that 86Box uses (`make run-86box` prints the path to point its config at).
+# Floppy disk image (floppy.img)
 
-disk.img is a CHS compatible disk, 'type 40' in BIOS terms, ie: CHS 820/6/17
+`make` also produces a bootable 1.44 MB floppy image. The floppy uses the same kernel and boot chain but with a RAM disk filesystem -- the entire filesystem is loaded into memory during boot, so no floppy controller driver is needed at runtime. Writes go to RAM and are lost on reboot.
 
-PS/2 keyboard input goes to the console window.
+Layout:
+- sector 0: `boot1-floppy.bin` (MBR, CHS geometry for 1.44 MB)
+- sectors 1..63: `boot2-floppy.bin` (loads kernel via BIOS int 13h, copies
+  filesystem to extended memory via 16-bit protected mode)
+- sectors 64..767: `kernel.elf`
+- sectors 768..2879: `fs-floppy.img` (264 blocks, ~1 MiB)
+
+During boot, the stage-2 loader reads the filesystem sectors into extended memory at the top of RAM (just below the physical memory ceiling) using per-sector switches between real mode (for BIOS disk reads) and 16-bit protected mode (for the extended-memory copy). The kernel's IDE driver detects the RAM disk and serves all block I/O from memory.
+
+Requires 4 MB RAM minimum (the kernel is ~1 MB plus ~1 MB RAM disk).
 
 # 86Box
 86Box config file and NVRAM provided in 86BOX directory. Edit the '86box.cfg' file to contain the full path to 'disk.img', and then import it into 86Box via:

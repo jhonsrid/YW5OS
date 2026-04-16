@@ -12,6 +12,7 @@ CC      = clang
 LD      = ld.lld
 AR      = $(LLVM_BIN)/llvm-ar
 OBJCOPY = $(LLVM_BIN)/llvm-objcopy
+STRIP   = $(LLVM_BIN)/llvm-strip
 
 TARGET  = --target=i386-elf -m32 -march=i386
 CFLAGS  = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
@@ -34,11 +35,6 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
         $(K)/ne2000.o $(K)/eth.o $(K)/arp.o $(K)/ip.o $(K)/icmp.o \
         $(K)/tcp.o $(K)/udp.o $(K)/dhcp.o $(K)/dns.o $(K)/hostfs.o $(K)/shlib.o
 
-# Same object list but compiled into kernel-disk/ with FS_LBA_OFFSET=2048.
-# Used to build kernel-disk.elf, the variant that goes inside disk.img.
-KD      = kernel-disk
-KDOBJS  = $(patsubst $(K)/%.o,$(KD)/%.o,$(KOBJS))
-
 USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
               -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
               -mno-sse -mno-mmx -mno-sse2 -mno-80387 \
@@ -50,31 +46,30 @@ USER_COMMON = user/entry.o user/usys.o user/ulib.o user/stdio.o user/setjmp.o
 LIBC_OBJS = user/usys.o user/ulib.o user/stdio.o user/setjmp.o user/tui.o user/http.o
 
 USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
-              user/_cp user/_mv user/_cc user/_df user/_du user/_mem \
+              user/_cp user/_mv user/_df user/_du user/_mem \
               user/_mkdir user/_rm user/_wc user/_pwd user/_sleep \
               user/_chmod user/_more user/_date user/_clear \
-              user/_memtest user/_runtests \
               user/_beep user/_play user/_vgmplay \
               user/_stress user/_bench \
               user/_tcpc user/_tcptest user/_ping user/_telnetd user/_yget \
               user/_ps user/_top user/_time user/_dmesg user/_charset \
               user/_edit \
               user/_gfxtest user/_bounce \
-              user/_shutdown \
-              user/_tcc
+              user/_shutdown user/_runtests
 
-all: kernel.elf fs.img disk.img
+all: disk.img floppy.img
+	@rm -f kernel.elf fs.img fs-floppy.img
 
 # --- Shared user library ---
 
 user/libc.so: $(LIBC_OBJS) user/libc.ld
 	$(LD) $(LDFLAGS) -T user/libc.ld -o $@ $(LIBC_OBJS)
 
-# Extract symbol addresses so user programs resolve library calls
-# to fixed addresses via direct near-call instructions.
+# Extract symbol addresses BEFORE stripping, then strip.
 user/libc_syms.ld: user/libc.so
-	@echo "/* Auto-generated from libc.so — do not edit */" > $@
+	@echo "/* Auto-generated from libc.so -- do not edit */" > $@
 	$(LLVM_BIN)/llvm-nm $< | awk '/^[0-9a-f]+ [A-Za-z] / { print $$3 " = 0x" $$1 ";" }' >> $@
+	$(STRIP) $<
 
 # --- Filesystem image (host tool) ---
 
@@ -82,7 +77,7 @@ mkfs: mkfs.c
 	cc -Wall -Wextra -O2 -o $@ $<
 
 fs.img: mkfs $(USER_PROGS) user/libc.so
-	./mkfs $@ $(USER_PROGS)
+	./mkfs $@ 10192 $(USER_PROGS)
 
 # --- Build rules ---
 
@@ -125,12 +120,15 @@ user/%.o: user/%.c user/ulib.h
 
 user/_%: user/%.o user/entry.o user/libc_syms.ld user/user.ld
 	$(LD) $(LDFLAGS) -T user/user.ld -T user/libc_syms.ld -o $@ user/entry.o $<
+	$(STRIP) $@
 
 user/_%: user/%cmd.o user/entry.o user/libc_syms.ld user/user.ld
 	$(LD) $(LDFLAGS) -T user/user.ld -T user/libc_syms.ld -o $@ user/entry.o $<
+	$(STRIP) $@
 
 user/_bounce: user/bounce.o user/entry.o user/libc_syms.ld user/user.ld
 	$(LD) $(LDFLAGS) -T user/user.ld -T user/libc_syms.ld -o $@ user/entry.o user/bounce.o
+	$(STRIP) $@
 
 # --- Test programs (source in tests/, binaries in user/) ---
 
@@ -139,43 +137,13 @@ tests/%.o: tests/%.c user/ulib.h
 
 user/_%: tests/%.o user/entry.o user/libc_syms.ld user/user.ld
 	$(LD) $(LDFLAGS) -T user/user.ld -T user/libc_syms.ld -o $@ user/entry.o $<
-
-# TCC is built out-of-tree by build-tcc.sh; just ensure it exists.
-user/_tcc:
-	@if [ ! -f user/_tcc ]; then \
-	    echo "user/_tcc missing — run ./build-tcc.sh first"; \
-	    exit 1; \
-	fi
+	$(STRIP) $@
 
 kernel.elf: $(KOBJS) $(K)/kernel.ld
 	$(LD) $(LDFLAGS) -T $(K)/kernel.ld -o $@ $(KOBJS)
 
 # --- kernel-disk variant: same source, compiled with FS_LBA_OFFSET=2048 ---
 #
-# disk.img has the filesystem at sector 2048 (1 MiB in), so the kernel
-# baked into disk.img must add that offset to every block read. We
-# build into kernel-disk/ to keep object files separate from the
-# multiboot build.
-
-KDCFLAGS = $(CFLAGS) -DFS_LBA_OFFSET=2048
-
-$(KD):
-	@mkdir -p $(KD)
-
-$(KD)/%.o: $(K)/%.S | $(KD)
-	$(CC) $(ASFLAGS) -c $< -o $@
-
-$(KD)/%.o: $(K)/%.c | $(KD)
-	$(CC) $(KDCFLAGS) -c $< -o $@
-
-# initcode_embed.S references the same user/initcode.bin as the
-# multiboot build, so we just rebuild it under $(KD)/.
-$(KD)/initcode_embed.o: $(K)/initcode_embed.S user/initcode.bin | $(KD)
-	$(CC) $(ASFLAGS) -c $< -o $@
-
-kernel-disk.elf: $(KDOBJS) $(K)/kernel.ld
-	$(LD) $(LDFLAGS) -T $(K)/kernel.ld -o $@ $(KDOBJS)
-
 # --- Stage 1 + Stage 2 bootloader ------------------------------------
 
 BOOT       = boot
@@ -192,8 +160,15 @@ $(BOOT)/boot1.o: $(BOOT)/boot1.S
 $(BOOT)/boot2.o: $(BOOT)/boot2.S
 	$(CC) $(BOOT_ASFLAGS) -c $< -o $@
 
-$(BOOT)/bootmain.o: $(BOOT)/bootmain.c
-	$(CC) $(BOOT_CFLAGS) -c $< -o $@
+$(BOOT)/boot2-floppy-asm.o: $(BOOT)/boot2.S
+	$(CC) $(BOOT_ASFLAGS) -DDISK_SPT=$(FLOPPY_SPT) -DDISK_HEAD=$(FLOPPY_HEAD) -c $< -o $@
+
+# bootmain is built per-image with the filesystem sector offset.
+$(BOOT)/bootmain-disk.o: $(BOOT)/bootmain.c
+	$(CC) $(BOOT_CFLAGS) -DFS_LBA_OFFSET=2048 -c $< -o $@
+
+$(BOOT)/bootmain-floppy.o: $(BOOT)/bootmain.c
+	$(CC) $(BOOT_CFLAGS) -DFS_LBA_OFFSET=$(FLOPPY_FS_LBA) -c $< -o $@
 
 # boot1: link to 0x7C00, objcopy to raw, pad to exactly 510 bytes,
 # append the 0xAA55 boot signature → 512 bytes total.
@@ -214,15 +189,17 @@ $(BOOT)/boot1.bin: $(BOOT)/boot1.elf
 # boot2: link to 0x7E00 with boot2.o forced first so its _start is at
 # the beginning. objcopy to raw. Cap at 32*512 = 16 KiB (boot1 reads
 # exactly 32 sectors).
-$(BOOT)/boot2.elf: $(BOOT)/boot2.o $(BOOT)/bootmain.o $(BOOT)/boot2.ld
-	$(LD) $(LDFLAGS) -T $(BOOT)/boot2.ld -o $@ $(BOOT)/boot2.o $(BOOT)/bootmain.o
+$(BOOT)/boot2-disk.elf: $(BOOT)/boot2.o $(BOOT)/bootmain-disk.o $(BOOT)/boot2.ld
+	$(LD) $(LDFLAGS) -T $(BOOT)/boot2.ld -o $@ $(BOOT)/boot2.o $(BOOT)/bootmain-disk.o
 
-$(BOOT)/boot2.bin: $(BOOT)/boot2.elf
+$(BOOT)/boot2-disk.bin: $(BOOT)/boot2-disk.elf
 	$(OBJCOPY) -O binary $< $@
-	@sz=$$(wc -c < $@); \
-	if [ $$sz -gt 16384 ]; then \
-	  echo "boot2.bin too big: $$sz > 16384 bytes"; exit 1; \
-	fi
+
+$(BOOT)/boot2-floppy.elf: $(BOOT)/boot2-floppy-asm.o $(BOOT)/bootmain-floppy.o $(BOOT)/boot2.ld
+	$(LD) $(LDFLAGS) -T $(BOOT)/boot2.ld -o $@ $(BOOT)/boot2-floppy-asm.o $(BOOT)/bootmain-floppy.o
+
+$(BOOT)/boot2-floppy.bin: $(BOOT)/boot2-floppy.elf
+	$(OBJCOPY) -O binary $< $@
 
 # --- Disk image -------------------------------------------------------
 #
@@ -234,7 +211,7 @@ $(BOOT)/boot2.bin: $(BOOT)/boot2.elf
 # Layout (512-byte sectors):
 #   sector 0           boot1.bin (MBR + signature)
 #   sectors 1..63      boot2.bin (stage 2: real-mode prelude + bootmain)
-#   sectors 64..2047   kernel-disk.elf (raw ELF; bootmain parses it)
+#   sectors 64..2047   kernel.elf (raw ELF; bootmain parses it)
 #   sectors 2048..     fs.img (filesystem, FS_LBA_OFFSET=2048)
 
 DISK_CYL  = 820
@@ -242,46 +219,72 @@ DISK_HEAD = 6
 DISK_SPT  = 17
 DISK_SECTORS = 83640
 
-disk.img: $(BOOT)/boot1.bin $(BOOT)/boot2.bin kernel-disk.elf fs.img
+disk.img: $(BOOT)/boot1.bin $(BOOT)/boot2-disk.bin kernel.elf fs.img
 	@dd if=/dev/zero of=$@ bs=512 count=$(DISK_SECTORS) status=none
-	dd if=$(BOOT)/boot1.bin of=$@ conv=notrunc status=none
-	dd if=$(BOOT)/boot2.bin of=$@ conv=notrunc bs=512 seek=1 status=none
-	dd if=kernel-disk.elf  of=$@ conv=notrunc bs=512 seek=64 status=none
-	dd if=fs.img           of=$@ conv=notrunc bs=512 seek=2048 status=none
-	@ksz=$$(wc -c < kernel-disk.elf); \
-	echo "disk.img: CHS=$(DISK_CYL)/$(DISK_HEAD)/$(DISK_SPT) ($(DISK_SECTORS) sectors), kernel-disk.elf=$$ksz bytes ($$(( ($$ksz + 511) / 512 )) sectors)"; \
+	dd if=$(BOOT)/boot1.bin       of=$@ conv=notrunc status=none
+	dd if=$(BOOT)/boot2-disk.bin  of=$@ conv=notrunc bs=512 seek=1 status=none
+	dd if=kernel.elf              of=$@ conv=notrunc bs=512 seek=64 status=none
+	dd if=fs.img                  of=$@ conv=notrunc bs=512 seek=2048 status=none
+	@ksz=$$(wc -c < kernel.elf); \
+	echo "disk.img: CHS=$(DISK_CYL)/$(DISK_HEAD)/$(DISK_SPT) ($(DISK_SECTORS) sectors), kernel $$ksz bytes ($$(( ($$ksz + 511) / 512 )) sectors)"; \
 	if [ $$(( ($$ksz + 511) / 512 )) -gt 1984 ]; then \
-	  echo "kernel-disk.elf too big to fit before fs.img"; exit 1; \
+	  echo "kernel.elf too big to fit before fs.img"; exit 1; \
 	fi
+
+# --- 1.44 MB Floppy image ---
+
+FLOPPY_CYL  = 80
+FLOPPY_HEAD = 2
+FLOPPY_SPT  = 18
+FLOPPY_SECTORS = 2880
+# FS starts at sector 768 (right after the ~635-sector kernel).
+FLOPPY_FS_LBA  = 768
+FLOPPY_FSBLOCKS = 264   # (2880-768) * 512 / 4096
+
+$(BOOT)/boot1-floppy.o: $(BOOT)/boot1.S
+	$(CC) $(BOOT_ASFLAGS) -DDISK_SPT=$(FLOPPY_SPT) -DDISK_HEAD=$(FLOPPY_HEAD) -c $< -o $@
+
+$(BOOT)/boot1-floppy.bin: $(BOOT)/boot1-floppy.o
+	$(LD) $(LDFLAGS) -T $(BOOT)/boot1.ld -o $(BOOT)/boot1-floppy.elf $<
+	$(OBJCOPY) -O binary $(BOOT)/boot1-floppy.elf $@.tmp
+	@dd if=/dev/zero of=$@ bs=1 count=512 status=none; \
+	dd if=$@.tmp of=$@ conv=notrunc status=none; \
+	printf '\x55\xAA' | dd of=$@ bs=1 seek=510 count=2 conv=notrunc status=none; \
+	rm -f $@.tmp
+
+fs-floppy.img: mkfs $(USER_PROGS) user/libc.so
+	./mkfs $@ $(FLOPPY_FSBLOCKS) $(USER_PROGS)
+
+floppy.img: $(BOOT)/boot1-floppy.bin $(BOOT)/boot2-floppy.bin kernel.elf fs-floppy.img
+	@dd if=/dev/zero of=$@ bs=512 count=$(FLOPPY_SECTORS) status=none
+	dd if=$(BOOT)/boot1-floppy.bin   of=$@ conv=notrunc status=none
+	dd if=$(BOOT)/boot2-floppy.bin   of=$@ conv=notrunc bs=512 seek=1 status=none
+	dd if=kernel.elf                 of=$@ conv=notrunc bs=512 seek=64 status=none
+	dd if=fs-floppy.img              of=$@ conv=notrunc bs=512 seek=$(FLOPPY_FS_LBA) status=none
+	@echo "floppy.img: 1.44 MB (CHS $(FLOPPY_CYL)/$(FLOPPY_HEAD)/$(FLOPPY_SPT)), $(FLOPPY_FSBLOCKS) fs blocks"
 
 # --- QEMU ---
 
 QEMU   = qemu-system-i386
 QFLAGS = -machine pc -vga std -serial stdio -no-reboot \
-         -drive file=fs.img,format=raw,if=ide,index=0,media=disk \
+         -drive file=disk.img,format=raw,if=ide,index=0,media=disk \
          -device sb16,audiodev=snd -audiodev coreaudio,id=snd \
          -netdev user,id=net0,hostfwd=tcp::2323-10.0.2.15:23 \
          -device ne2k_isa,iobase=0x300,irq=9,netdev=net0
 
-# Multiboot path: -kernel loads the ELF directly, fs.img is the disk.
-run: kernel.elf fs.img
-	$(QEMU) $(QFLAGS) -kernel kernel.elf
+run: disk.img
+	$(QEMU) $(QFLAGS)
 
-debug: kernel.elf fs.img
-	$(QEMU) $(QFLAGS) -kernel kernel.elf -S -gdb tcp::1234
+run-floppy: floppy.img
+	$(QEMU) -machine pc -vga std -serial stdio -no-reboot \
+	  -drive file=floppy.img,format=raw,if=floppy,index=0 \
+	  -device sb16,audiodev=snd -audiodev coreaudio,id=snd \
+	  -netdev user,id=net0,hostfwd=tcp::2323-10.0.2.15:23 \
+	  -device ne2k_isa,iobase=0x300,irq=9,netdev=net0 \
+	  -boot a
 
-# Disk-image path: BIOS boots boot1 from disk.img, no -kernel.
-QFLAGS_DISK = -machine pc -vga std -serial stdio -no-reboot \
-              -drive file=disk.img,format=raw,if=ide,index=0,media=disk \
-              -device sb16,audiodev=snd -audiodev coreaudio,id=snd \
-              -netdev user,id=net0,hostfwd=tcp::2323-10.0.2.15:23 \
-              -device ne2k_isa,iobase=0x300,irq=9,netdev=net0
-
-run-disk: disk.img
-	$(QEMU) $(QFLAGS_DISK)
-
-debug-disk: disk.img
-	$(QEMU) $(QFLAGS_DISK) -S -gdb tcp::1234
+debug: disk.img
+	$(QEMU) $(QFLAGS) -S -gdb tcp::1234
 
 # 86Box has no command-line "boot this image" interface — its config
 # lives in nvr/<machine>.cfg. We just print where the disk image is.
@@ -296,13 +299,11 @@ run-86box: disk.img
 
 clean:
 	rm -f $(K)/*.o kernel.elf
-	rm -rf $(KD) kernel-disk.elf
 	rm -f $(BOOT)/*.o $(BOOT)/*.elf $(BOOT)/*.bin
-	rm -f disk.img
+	rm -f disk.img floppy.img fs-floppy.img
 	rm -f user/*.o user/*.elf user/*.bin user/libc.so user/libc_syms.ld
-	rm -f $(filter-out user/_tcc,$(wildcard user/_*))
+	rm -f $(wildcard user/_*)
 	rm -f tests/*.o
 	rm -f mkfs fs.img
-	@echo "(user/_tcc preserved — rebuild with ./build-tcc.sh)"
 
 .PHONY: all run debug run-disk debug-disk run-86box clean

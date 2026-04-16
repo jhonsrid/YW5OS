@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     }
 
     /* Usable = everything except the reserved hole (page 0 + VGA/ROM).
-       The equation is: usable = kernel + free + allocated. */
+       The equation is: usable = kernel + free + allocated + ramdisk. */
     uint32 usable = mi.total - mi.kern_reserved;
 
     /* Kernel image = code + named pools + other statics. */
@@ -25,13 +25,13 @@ int main(int argc, char **argv)
     uint32 dyn_total = mi.user_total + mi.kstacks + mi.pipes
                      + mi.alloc_other;
 
-    /* Kernel static = usable - free - dynamic. */
-    uint32 kern_total = usable - mi.free - dyn_total;
+    /* Kernel static = usable - free - dynamic - ramdisk. */
+    uint32 kern_total = usable - mi.free - dyn_total - mi.ramdisk;
     uint32 kern_other = kern_total > (mi.kern_code + kern_pools)
                           ? kern_total - mi.kern_code - kern_pools : 0;
 
     printf("Memory:\n");
-    printf("  Total           %6u KiB (reserved %u KiB for VGA ROM etc not shown)\n", 
+    printf("  Total           %6u KiB (reserved %u KiB for VGA ROM etc not shown)\n",
         usable / 1024, mi.kern_reserved / 1024);
     printf("  Kernel          %6u KiB\n", kern_total / 1024);
     printf("    Code + data   %6u KiB\n", mi.kern_code / 1024);
@@ -45,6 +45,8 @@ int main(int argc, char **argv)
     printf("    Kernel stacks %6u KiB\n", mi.kstacks / 1024);
     printf("    Pipes         %6u KiB\n", mi.pipes / 1024);
     printf("    Page tables   %6u KiB\n", mi.alloc_other / 1024);
+    if (mi.ramdisk)
+        printf("  RAM disk        %6u KiB\n", mi.ramdisk / 1024);
     printf("  Free            %6u KiB\n", mi.free / 1024);
     return 0;
 }

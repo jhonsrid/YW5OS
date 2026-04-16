@@ -19,12 +19,25 @@
  * still off, segments flat, ESP at 0x7000 (well clear of both the
  * boot1/boot2 region and the loaded kernel area at 0x100000+).
  *
+ * For floppy boot (DL < 0x80), before entering protected mode we
+ * also load the kernel to low memory via int 13h and copy the
+ * filesystem image to extended memory at 0x500000 by briefly
+ * switching to 16-bit protected mode for each sector.
+ *
  * The video card is left in BIOS-default text mode 3 (80x25 colour
  * text, character buffer at physical 0xB8000). The kernel uses that
  * as its console -- see kernel/vga_text.c. Graphics applications
  * switch the card into VGA Mode X via direct register programming
  * from kernel/vga_modex.c at runtime; we don't touch video here.
  */
+
+/* Default floppy geometry if not provided (only used for floppy boot). */
+#ifndef DISK_SPT
+#define DISK_SPT 18
+#endif
+#ifndef DISK_HEAD
+#define DISK_HEAD 2
+#endif
 
 .code16
 .section .text
@@ -85,17 +98,168 @@ have_e801:
 no_e801:
     movl    $0, (bios_mem_upper)
 mem_done:
-    cli
 
-    /* Enable A20 via the fast-A20 port. Modern hardware (and 86Box's
-       PIIX) implements port 0x92 bit 1 as the A20 gate. */
+    /* Enable A20 early -- needed before the floppy filesystem copy
+       writes to extended memory (0x500000 has bit 20 set). */
     inb     $0x92, %al
     testb   $0x02, %al
-    jnz     1f
+    jnz     a20_done
     orb     $0x02, %al
-    andb    $0xFE, %al              /* don't accidentally trigger reset */
+    andb    $0xFE, %al
     outb    %al, $0x92
-1:
+a20_done:
+
+    /* If booting from floppy (DL < 0x80), load the kernel into memory
+       at 0x10000 using BIOS int 13h before switching to protected mode.
+       The ATA PIO code in bootmain only works for IDE hard disks.
+       We read 640 sectors (328KB) starting at LBA 64. */
+    cmpb    $0x80, (boot_drive)
+    jae     skip_floppy_load
+
+    /* Load kernel (sectors 64..703, 640 sectors, 320KB) to 0x10000.
+       The filesystem stays on the floppy image but bootmain will
+       copy it to extended memory after entering protected mode. */
+    movw    $64, (fl_lba)
+    movw    $640, (fl_count)
+    movw    $0x1000, %ax
+    movw    %ax, %es
+    xorw    %bx, %bx
+
+fl_loop:
+    cmpw    $0, (fl_count)
+    je      fl_done
+    /* LBA to CHS */
+    movw    (fl_lba), %ax
+    xorw    %dx, %dx
+    movw    $DISK_SPT, %cx
+    divw    %cx
+    movb    %dl, %cl
+    incb    %cl
+    xorw    %dx, %dx
+    movw    $DISK_HEAD, %di
+    divw    %di
+    movb    %dl, %dh
+    movb    %al, %ch
+    movb    (boot_drive), %dl
+    movb    $0x02, %ah
+    movb    $1, %al
+    sti
+    int     $0x13
+    cli
+    jc      fl_err
+    addw    $512, %bx
+    jnc     1f
+    movw    %es, %ax
+    addw    $0x1000, %ax
+    movw    %ax, %es
+    xorw    %bx, %bx
+1:  incw    (fl_lba)
+    decw    (fl_count)
+    jmp     fl_loop
+
+fl_err:
+    movw    $0xB800, %ax
+    movw    %ax, %es
+    movw    $0x4F52, %es:(0)
+1:  hlt
+    jmp     1b
+
+fl_done:
+    /* Load filesystem (sectors 768..2879, 1056 KiB) into extended
+       memory at physical 0x500000.  For each sector we read it to
+       a low-memory buffer via BIOS int 13h, then briefly enter
+       16-bit protected mode (proper ljmp to a 16-bit code segment)
+       to copy the 512 bytes using 32-bit data segments. */
+    lgdt    gdtdesc
+
+    movw    $768, (fl_lba)
+    movw    $2112, (fl_count)
+
+    /* Place ramdisk at top of physical RAM, page-aligned. */
+    movl    (bios_mem_upper), %eax
+    addl    $1024, %eax             /* total KiB incl. first 1 MiB */
+    shll    $10, %eax               /* bytes */
+    subl    $0x108000, %eax         /* minus ramdisk size */
+    andl    $0xFFFFF000, %eax       /* page-align down */
+    movl    %eax, (fl_ext_dst)
+
+fl_fs_loop:
+    cmpw    $0, (fl_count)
+    je      fl_fs_done
+
+    /* Read one sector to 0x9800 via BIOS int 13h. */
+    movw    $0x0980, %ax
+    movw    %ax, %es
+    xorw    %bx, %bx
+    movw    (fl_lba), %ax
+    xorw    %dx, %dx
+    movw    $DISK_SPT, %cx
+    divw    %cx
+    movb    %dl, %cl
+    incb    %cl
+    xorw    %dx, %dx
+    movw    $DISK_HEAD, %di
+    divw    %di
+    movb    %dl, %dh
+    movb    %al, %ch
+    movb    (boot_drive), %dl
+    movb    $0x02, %ah
+    movb    $1, %al
+    sti
+    int     $0x13
+    cli
+    jc      fl_fs_err
+
+    /* Enter 16-bit protected mode to copy 512 bytes above 1 MiB.
+       The ljmp flushes the prefetch queue and loads CS with the
+       16-bit code descriptor (SEG_KCODE16). */
+    movl    %cr0, %eax
+    orl     $1, %eax
+    movl    %eax, %cr0
+    ljmp    $(SEG_KCODE16<<3), $fl_pm_copy
+
+fl_pm_copy:
+    movw    $(SEG_KDATA<<3), %ax
+    movw    %ax, %ds
+    movw    %ax, %es
+
+    movl    $0x9800, %esi
+    movl    (fl_ext_dst), %edi
+    movl    $128, %ecx
+    cld
+    .byte   0x67                    /* use 32-bit ESI/EDI/ECX */
+    rep movsl                       /* GAS adds 0x66 for dword */
+
+    /* Back to real mode.  Clear PE, then ljmp to reload CS with
+       real-mode attributes (base=0, limit=64K). */
+    movl    %cr0, %eax
+    andb    $0xFE, %al
+    movl    %eax, %cr0
+    ljmp    $0, $fl_pm_back
+
+fl_pm_back:
+    xorw    %ax, %ax
+    movw    %ax, %ds
+    movw    %ax, %es
+
+    addl    $512, (fl_ext_dst)
+    incw    (fl_lba)
+    decw    (fl_count)
+    jmp     fl_fs_loop
+
+fl_fs_err:
+    movw    $0xB800, %ax
+    movw    %ax, %es
+    movw    $0x4F46, %es:(2)
+1:  hlt
+    jmp     1b
+
+fl_fs_done:
+    xorw    %ax, %ax
+    movw    %ax, %es
+
+skip_floppy_load:
+    cli
     /* Load the flat GDT and switch to protected mode. */
     lgdt    gdtdesc
     movl    %cr0, %eax
@@ -133,12 +297,14 @@ start32:
  */
 .set SEG_KCODE, 1
 .set SEG_KDATA, 2
+.set SEG_KCODE16, 3
 
 .p2align 3
 gdt:
     .quad   0x0000000000000000      /* 0x00: null            */
     .quad   0x00CF9A000000FFFF      /* 0x08: 32-bit code, 4G */
     .quad   0x00CF92000000FFFF      /* 0x10: 32-bit data, 4G */
+    .quad   0x000F9A000000FFFF      /* 0x18: 16-bit code, 1M */
 gdt_end:
 
 gdtdesc:
@@ -158,3 +324,10 @@ bios_mem_lower:
     .long   0                       /* int 0x12: KiB of conv mem  */
 bios_mem_upper:
     .long   0                       /* int 0x15: KiB above 1 MiB  */
+fl_lba:
+    .word   0
+fl_count:
+    .word   0
+fl_ext_dst:
+    .long   0
+

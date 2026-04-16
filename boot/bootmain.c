@@ -34,6 +34,7 @@
 #include "bootinfo.h"
 
 #define KERNEL_LBA      64u
+#define KERNEL_MEM_BASE 0x10000u  /* where boot2.S loads kernel for floppy */
 
 /* ---------- Tiny inline helpers (no libc) ---------- */
 
@@ -129,16 +130,23 @@ static uint8 sect_buf[512];
 
 static void readseg(uint8 *pa, uint32 count, uint32 offset)
 {
-    while (count > 0) {
-        uint32 sec     = KERNEL_LBA + (offset / 512);
-        uint32 sec_off = offset % 512;
-        uint32 nbytes  = 512 - sec_off;
-        if (nbytes > count) nbytes = count;
-        ata_read_sector(sec, sect_buf);
-        bm_memcpy(pa, sect_buf + sec_off, nbytes);
-        pa     += nbytes;
-        offset += nbytes;
-        count  -= nbytes;
+    extern volatile uint32 boot_drive;
+    if (boot_drive < 0x80) {
+        /* Floppy: kernel was preloaded to KERNEL_MEM_BASE by boot2.S */
+        bm_memcpy(pa, (uint8 *)(KERNEL_MEM_BASE + offset), count);
+    } else {
+        /* IDE: read from ATA PIO */
+        while (count > 0) {
+            uint32 sec     = KERNEL_LBA + (offset / 512);
+            uint32 sec_off = offset % 512;
+            uint32 nbytes  = 512 - sec_off;
+            if (nbytes > count) nbytes = count;
+            ata_read_sector(sec, sect_buf);
+            bm_memcpy(pa, sect_buf + sec_off, nbytes);
+            pa     += nbytes;
+            offset += nbytes;
+            count  -= nbytes;
+        }
     }
 }
 
@@ -179,10 +187,21 @@ void bootmain(void)
     extern volatile uint32 bios_mem_upper;
     struct boot_info *bi = (struct boot_info *)BOOTINFO_PA;
     bm_memset(bi, 0, sizeof(*bi));
-    bi->magic        = BOOTINFO_MAGIC;
-    bi->boot_drive   = boot_drive;
-    bi->mem_lower_kb = bios_mem_lower;
-    bi->mem_upper_kb = bios_mem_upper;
+    bi->magic          = BOOTINFO_MAGIC;
+    bi->boot_drive     = boot_drive;
+    bi->mem_lower_kb   = bios_mem_lower;
+    bi->mem_upper_kb   = bios_mem_upper;
+    bi->fs_lba_offset  = FS_LBA_OFFSET;
+    /* Floppy: filesystem was loaded to top of RAM by boot2.S */
+    if (boot_drive < 0x80) {
+        uint32 rd_size = (2880 - 768) * 512u;
+        uint32 memtop  = (1024 + bios_mem_upper) * 1024u;
+        bi->ramdisk_pa   = (memtop - rd_size) & ~0xFFFu;
+        bi->ramdisk_size = rd_size;
+    } else {
+        bi->ramdisk_pa   = 0;
+        bi->ramdisk_size = 0;
+    }
 
     /* Hand off to the kernel ELF entry point. boot.S in the kernel
        expects (eax, ebx) = (mb_magic, mb_info), and just stashes them

@@ -21,7 +21,6 @@ yw5os/
   sysroot/           POSIX-compatible headers for cross-compilation
     include/         Standard C headers (stdio.h, stdlib.h, ...)
   mkfs.c             Host tool to build filesystem image
-  build-tcc.sh       Script to cross-compile TCC for yw5os
   runtests.sh        Automated test runner
   Makefile
 ```

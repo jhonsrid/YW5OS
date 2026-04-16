@@ -54,11 +54,10 @@ struct fs_dirent {
 #define BPB (BSIZE * 8)
 #define BBLOCK(b, sb) ((b) / BPB + (sb).bmapstart)
 
-#define FSSIZE  10192   /* Total blocks (~40 MiB at 4096 B/block). Sized
-                           to fit in the disk.img partition starting at
-                           sector 2048 on a type-40 drive (CHS 820/6/17,
-                           83640 sectors total). */
+#define FSSIZE_DEFAULT 10192   /* ~40 MiB at 4096 B/block */
 #define NINODES 1024
+
+static uint32 FSSIZE;
 
 /* static_assert that dinode is 64 bytes */
 _Static_assert(sizeof(struct dinode) == 64, "dinode must be 64 bytes");
@@ -223,31 +222,6 @@ static int mkfs_adddir(uint32 dir_inum, const char *hostdir)
     return count;
 }
 
-/* Like mkfs_adddir but also creates yw5os subdirectories for each
- * host subdirectory (one level deep only). */
-static int mkfs_adddir_recursive(uint32 dir_inum, const char *hostdir)
-{
-    DIR *d = opendir(hostdir);
-    if (!d) return 0;
-    int count = 0;
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        if (de->d_name[0] == '.') continue;
-        char path[512];
-        snprintf(path, sizeof(path), "%s/%s", hostdir, de->d_name);
-        struct stat st;
-        if (stat(path, &st) < 0) continue;
-        if (S_ISDIR(st.st_mode)) {
-            uint32 subdir = mkfs_mkdir(dir_inum, de->d_name);
-            count += mkfs_adddir(subdir, path);
-        } else if (S_ISREG(st.st_mode)) {
-            mkfs_addfile(dir_inum, de->d_name, path);
-            count++;
-        }
-    }
-    closedir(d);
-    return count;
-}
 
 static void iappend(uint32 inum, void *xp, int n)
 {
@@ -325,8 +299,16 @@ static void iappend(uint32 inum, void *xp, int n)
 int main(int argc, char *argv[])
 {
     if (argc < 2) {
-        fprintf(stderr, "usage: mkfs fs.img [files...]\n");
+        fprintf(stderr, "usage: mkfs fs.img [size] [files...]\n");
         exit(1);
+    }
+
+    /* Optional second arg: filesystem size in blocks. */
+    FSSIZE = FSSIZE_DEFAULT;
+    int file_arg_start = 2;
+    if (argc >= 3 && argv[2][0] >= '0' && argv[2][0] <= '9') {
+        FSSIZE = (uint32)atoi(argv[2]);
+        file_arg_start = 3;
     }
 
     assert(BSIZE % sizeof(struct dinode) == 0);
@@ -344,7 +326,7 @@ int main(int argc, char *argv[])
     /* Compute layout */
     uint32 nbitmap = FSSIZE / (BSIZE * 8) + 1;
     uint32 ninodeblocks = NINODES / IPB + 1;
-    uint32 nlog = 30;
+    uint32 nlog = 0;  /* write-through log, no journal blocks needed */
     uint32 nmeta = 2 + nlog + nbitmap + ninodeblocks; /* boot + super + log + bitmap + inodes */
     uint32 nblocks = FSSIZE - nmeta;
 
@@ -423,7 +405,7 @@ int main(int argc, char *argv[])
     iappend(rootino, &de, sizeof(de));
 
     /* Add user programs from command line */
-    for (int i = 2; i < argc; i++) {
+    for (int i = file_arg_start; i < argc; i++) {
         /* Extract clean filename: strip path, leading _, and .bin suffix */
         char cleanname[DIRSIZ + 1];
         memset(cleanname, 0, sizeof(cleanname));
@@ -496,35 +478,19 @@ int main(int argc, char *argv[])
     mkfs_mknod(devdir, "zero", 3);
     mkfs_mknod(devdir, "audio", 4);
 
-    /* Create /lib with shared library + TCC build artifacts */
+    /* Create /lib with shared library */
     printf("mkfs: creating /lib\n");
     uint32 libdir = mkfs_mkdir(rootino, "lib");
     mkfs_addfile(libdir, "libc.so", "user/libc.so");
-    mkfs_addfile(libdir, "crt1.o", "tcc_build/crt1.o");
-    mkfs_addfile(libdir, "crti.o", "tcc_build/crti.o");
-    mkfs_addfile(libdir, "crtn.o", "tcc_build/crtn.o");
-    mkfs_addfile(libdir, "libc.a", "tcc_build/libc.a");
-    mkfs_addfile(libdir, "libtcc1.a", "tcc_build/libtcc1_combined.a");
 
-    /* Create /include from sysroot/include (with sys/ subdir). */
-    printf("mkfs: creating /include\n");
-    uint32 incdir = mkfs_mkdir(rootino, "include");
-    mkfs_adddir_recursive(incdir, "sysroot/include");
-
-    /* Create /tests from tests/ directory. */
     printf("mkfs: creating /tests\n");
     uint32 testdir = mkfs_mkdir(rootino, "tests");
     mkfs_adddir(testdir, "tests");
 
-    /* Create /docs from DOCUMENTATION/ directory. */
     printf("mkfs: creating /docs\n");
     uint32 docdir = mkfs_mkdir(rootino, "docs");
     mkfs_adddir(docdir, "DOCUMENTATION");
 
-    /* Create /media from media/ directory (if it exists). */
-    printf("mkfs: creating /media\n");
-    uint32 mediadir = mkfs_mkdir(rootino, "media");
-    mkfs_adddir(mediadir, "media");
 
     /* Write bitmap */
     balloc(freeblock);

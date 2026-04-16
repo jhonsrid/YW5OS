@@ -25,4 +25,7 @@ struct boot_info {
     uint32 mem_lower_kb;   /* conventional memory in KiB (0 if unknown)     */
     uint32 mem_upper_kb;   /* memory above 1 MiB in KiB    (0 if unknown)   */
     uint32 boot_drive;     /* BIOS drive number (disk-image path); 0 else   */
+    uint32 fs_lba_offset;  /* sector offset of filesystem on disk           */
+    uint32 ramdisk_pa;     /* phys addr of RAM disk (floppy), 0 if IDE     */
+    uint32 ramdisk_size;   /* size of RAM disk in bytes                    */
 };

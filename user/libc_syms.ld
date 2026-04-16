@@ -1,4 +1,4 @@
-/* Auto-generated from libc.so — do not edit */
+/* Auto-generated from libc.so -- do not edit */
 _atexit_count = 0x0030a220;
 _atexit_funcs = 0x0030a224;
 _errnames = 0x00308d64;

@@ -9,3 +9,5 @@ tcc_build/
 .DS_Store
 MOUNT/
 media/
+*.so
+

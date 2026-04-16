@@ -168,6 +168,7 @@ struct meminfo {
     uint32 kstacks;         /* kernel stacks */
     uint32 pipes;           /* active pipe pages */
     uint32 alloc_other;     /* residual (page tables, ...) */
+    uint32 ramdisk;         /* RAM disk (floppy boot), 0 if IDE */
 };
 int   meminfo(struct meminfo *mi);
 

@@ -78,8 +78,6 @@ The symbol table is regenerated from scratch on every build, so there's no manua
 
 - **Single library**: there's currently only one shared library. Additional shared libraries (e.g., a separate `libnet.so`) would need their own fixed VA range and a second symbol script.
 
-- **TCC**: the on-target C compiler is built separately via `build-tcc.sh` and is still statically linked. It would need its own rebuild to use the shared library.
-
 - **No dlopen/dlsym**: there's no runtime symbol resolution. All linking is at build time via the symbol script. Adding `dlopen` would require a runtime linker and symbol lookup table.
 
 ## Files

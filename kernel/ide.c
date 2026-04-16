@@ -12,6 +12,8 @@
 #include "printf.h"
 #include "klog.h"
 #include "proc.h"
+#include "string.h"
+#include "vm.h"
 
 #define IDE_DATA      0x1F0
 #define IDE_ERROR     0x1F1
@@ -37,17 +39,12 @@
 #define SECTOR_SIZE   512
 #define SECT_PER_BLK  (BSIZE / SECTOR_SIZE)   /* 8 */
 
-/*
- * FS_LBA_OFFSET -- sector offset (in 512-byte units) at which the
- * filesystem image starts on disk. Defaults to 0 for the legacy
- * "qemu -drive file=fs.img" build, where fs.img *is* the disk and
- * block 0 is at LBA 0. The disk-image build (kernel-disk.elf) is
- * compiled with -DFS_LBA_OFFSET=2048 because in disk.img the
- * filesystem starts 1 MiB in, after the boot1/boot2/kernel region.
- */
-#ifndef FS_LBA_OFFSET
-#define FS_LBA_OFFSET 0u
-#endif
+/* Sector offset of the filesystem on disk, set at boot from boot_info. */
+uint32 fs_lba_offset;
+
+/* RAM disk: if non-zero, filesystem is in memory (floppy boot). */
+uint32 ramdisk_pa;
+uint32 ramdisk_size;
 
 static int ide_wait(int checkerr)
 {
@@ -80,7 +77,7 @@ void ide_init(void)
         klog("ide", "no primary master? (status=0x%x)", st);
     else
         klog("ide", "primary master ready (status=0x%x, fs_lba_offset=%u)",
-               st, (uint32)FS_LBA_OFFSET);
+               st, fs_lba_offset);
 }
 
 /*
@@ -91,16 +88,24 @@ void ide_init(void)
  */
 void ide_rw(struct buf *b, int write)
 {
-    if (b->blockno >= 0xFFFFFFFFu / SECT_PER_BLK) {
-        extern struct proc *curproc;
-        klog("ide", "block out of range: blockno=0x%x dev=%u pid=%d (%s)",
-             b->blockno, b->dev,
-             curproc ? curproc->pid : -1,
-             curproc ? curproc->name : "none");
+    if (b->blockno >= 0xFFFFFFFFu / SECT_PER_BLK)
         panic("ide_rw: block out of range (blockno=0x%x)", b->blockno);
+
+    /* RAM disk path: filesystem is in memory (floppy boot). */
+    if (ramdisk_pa) {
+        uint32 byte_off = b->blockno * BSIZE;
+        if (byte_off + BSIZE > ramdisk_size) {
+            panic("ide_rw: ramdisk read past end (block %u)", b->blockno);
+        }
+        uint8 *src = (uint8 *)(ramdisk_pa + KERNBASE + byte_off);
+        if (write)
+            memmove(src, b->data, BSIZE);
+        else
+            memmove(b->data, src, BSIZE);
+        return;
     }
 
-    uint32 lba = b->blockno * SECT_PER_BLK + FS_LBA_OFFSET;
+    uint32 lba = b->blockno * SECT_PER_BLK + fs_lba_offset;
 
     ide_wait(0);
 

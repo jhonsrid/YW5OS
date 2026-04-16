@@ -87,25 +87,23 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
      *       boot_info struct in low memory; copy it across.
      * Past this point the rest of the kernel only sees boot_info. */
     g_bootinfo.magic = BOOTINFO_MAGIC;
-    int loader_type = 0;  /* 0=unknown, 1=disk, 2=multiboot */
+    int loader_type = 0;
     if (mb_magic == BOOTINFO_MAGIC && mb_info) {
         struct boot_info *src = (struct boot_info *)(mb_info + 0xC0000000u);
         g_bootinfo = *src;
-        //printf("  loader  = yw5os disk bootloader (drive 0x%x)\n",
-        //       g_bootinfo.boot_drive);
         loader_type = 1;
-    } else if (mb_magic == MULTIBOOT1_BOOTLOADER_MAGIC && mb_info) {
-        struct mb_info_min *mbi = (struct mb_info_min *)(mb_info + 0xC0000000u);
-        if (mbi->flags & 0x1) {
-            g_bootinfo.mem_lower_kb = mbi->mem_lower;
-            g_bootinfo.mem_upper_kb = mbi->mem_upper;
-        }
-        printf("  loader  = multiboot1\n");
-        loader_type = 2;
     } else {
-        printf("  loader  = unknown (magic=0x%x)\n", mb_magic);
+        printf("  unknown loader (magic=0x%x)\n", mb_magic);
     }
-    printf("  lower mem: %u KiB, upper mem: %u KiB\n",
+
+    extern uint32 fs_lba_offset;
+    extern uint32 ramdisk_pa;
+    extern uint32 ramdisk_size;
+    fs_lba_offset = g_bootinfo.fs_lba_offset;
+    ramdisk_pa    = g_bootinfo.ramdisk_pa;
+    ramdisk_size  = g_bootinfo.ramdisk_size;
+
+    printf("  mem: %u KiB + %u KiB\n",
            g_bootinfo.mem_lower_kb, g_bootinfo.mem_upper_kb);
 
     vm_init();
@@ -122,6 +120,11 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     } else {
         phys_top = 8u * 1024 * 1024;        /* 8 MiB conservative */
     }
+
+    /* Keep the ramdisk out of the free-page pool -- kinit/kfree
+       would overwrite it with junk before fsinit reads it. */
+    if (ramdisk_pa && ramdisk_pa < phys_top)
+        phys_top = ramdisk_pa;
 
     /* Sanity check: the kernel image (text+data+BSS) must fit in
        physical RAM. If it doesn't, the BSS is backed by non-existent
@@ -160,7 +163,8 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
 
     kinit(phys_top);
 
-    ide_init();
+    if (!ramdisk_pa)
+        ide_init();
     binit();
 
     timer_init();

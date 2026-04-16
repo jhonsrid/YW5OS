@@ -32,7 +32,6 @@ $ cd src
 $ cat foo.c
 $ cp foo.c /tmp/foo.c       # copy host file into the OS disk
 $ vgmplay /host/demo.vgm    # stream a host file as if it were local
-$ tcc /host/src/foo.c -o /tmp/foo -B/lib -lc -static -I/include
 $ /host/bin/myprog          # exec straight out of the host fs
 ```
 

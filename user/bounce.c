@@ -232,39 +232,127 @@ static void draw_ball(int cx, int cy, int spin,
 }
 
 
-/* ---- Bounce sound effects ---------------------------------------- *
+/* ---- OPL3 FM bounce sound effects -------------------------------- *
  *
- * /dev/audio is 44.1 kHz 16-bit signed stereo. We pre-build two short
- * decaying square waves at startup and write them whenever the ball
- * hits something. The kernel ring buffer is large enough that the
- * write returns instantly, so the animation never blocks on audio.
+ * Uses the Sound Blaster 16's OPL3 (Yamaha YMF262) for instant,
+ * zero-latency percussive sound effects. We program two FM patches:
+ *
+ *   Channel 0: floor bounce -- low "boing" (modulator feedback,
+ *              fast attack, medium decay, ~220 Hz)
+ *   Channel 1: wall tap -- short high click (fast decay, ~440 Hz)
+ *
+ * Triggering is just key-off then key-on; the OPL3's hardware
+ * envelope generators handle the decay automatically.
+ *
+ * OPL3 register map (bank 0, channels 0-8):
+ *   0x20+op: AM/VIB/EGT/KSR/MULT    0x40+op: KSL/TL (attenuation)
+ *   0x60+op: AR/DR                   0x80+op: SL/RR
+ *   0xA0+ch: F-number low            0xB0+ch: key-on/block/F-num hi
+ *   0xC0+ch: feedback/connection
+ *
+ * Operator offsets for channels 0,1: ch0 = {0,3}, ch1 = {1,4}
  */
-#define SFX_RATE         44100
-#define SFX_CH           2
-#define SFX_FRAMES_FLOOR ((SFX_RATE *  70) / 1000)
-#define SFX_FRAMES_WALL  ((SFX_RATE *  35) / 1000)
 
-static short sfx_floor[SFX_FRAMES_FLOOR * SFX_CH];
-static short sfx_wall [SFX_FRAMES_WALL  * SFX_CH];
-static int   audio_fd = -1;
-
-/* Square wave whose amplitude ramps linearly from peak to 0. */
-static void buildsfx(short *buf, int frames, int freq, int peak)
+/* Set up a percussive FM voice on one OPL3 channel. */
+static void opl_setup_voice(int ch, int op_mod, int op_car,
+                            int mult_m, int mult_c,
+                            int tl_m, int tl_c,
+                            int ar_dr_m, int ar_dr_c,
+                            int sl_rr_m, int sl_rr_c,
+                            int fb_cnt,
+                            int fnum, int block)
 {
-    int half_period = SFX_RATE / (2 * freq);
-    if (half_period < 1) half_period = 1;
-    for (int i = 0; i < frames; i++) {
-        int amp = (peak * (frames - i)) / frames;
-        short v = ((i / half_period) & 1) ? (short)amp : (short)-amp;
-        buf[i * SFX_CH]     = v;
-        buf[i * SFX_CH + 1] = v;
-    }
+    /* Modulator */
+    opl3(0x20 + op_mod, 0x20 | mult_m);  /* AM=0 VIB=1 EGT=0 KSR=0 */
+    opl3(0x40 + op_mod, tl_m);
+    opl3(0x60 + op_mod, ar_dr_m);
+    opl3(0x80 + op_mod, sl_rr_m);
+
+    /* Carrier */
+    opl3(0x20 + op_car, 0x20 | mult_c);  /* VIB=1 */
+    opl3(0x40 + op_car, tl_c);
+    opl3(0x60 + op_car, ar_dr_c);
+    opl3(0x80 + op_car, sl_rr_c);
+
+    /* Feedback / connection, F-number (key off) */
+    opl3(0xC0 + ch, fb_cnt);
+    opl3(0xA0 + ch, fnum & 0xFF);
+    opl3(0xB0 + ch, ((fnum >> 8) & 0x03) | (block << 2));
 }
 
-static void playsfx(const short *buf, int frames)
+static void opl_keyon(int ch, int fnum, int block)
 {
-    if (audio_fd < 0) return;
-    write(audio_fd, (const char *)buf, frames * SFX_CH * (int)sizeof(short));
+    /* Key off then on to retrigger the envelope. */
+    opl3(0xB0 + ch, ((fnum >> 8) & 0x03) | (block << 2));
+    opl3(0xB0 + ch, 0x20 | ((fnum >> 8) & 0x03) | (block << 2));
+}
+
+static void sfx_init(void)
+{
+    /* Channel 0: floor bounce -- low "boing"
+     * F-number 344 block 3 ~ 215 Hz */
+    opl_setup_voice(0, 0, 3,
+                    2, 1,           /* mult: mod=2, car=1 */
+                    0x12, 0x00,     /* TL: mod=18, car=0 (loud) */
+                    0xF6, 0xF6,     /* AR/DR: mod=F/6, car=F/6 */
+                    0xF9, 0xF9,     /* SL/RR: mod=F/9, car=F/9 */
+                    0x3E,           /* L+R output, feedback=7, FM */
+                    344, 3);
+
+    /* Channel 2: floor sub-octave -- same patch one octave lower
+     * F-number 344 block 2 ~ 107 Hz */
+    opl_setup_voice(2, 2, 5,
+                    2, 1,
+                    0x12, 0x04,     /* carrier slightly quieter */
+                    0xF6, 0xF6,
+                    0xF9, 0xF9,
+                    0x3E,
+                    344, 2);
+
+    /* Channel 3: floor kick drum -- modulator self-feedback at high
+     * multiplier for noise-like attack, carrier at mult=0 (half freq)
+     * for a deep thump. Very fast decay.
+     * F-number 344 block 2 ~ 107 Hz */
+    opl_setup_voice(3, 6, 9,
+                    6, 0,           /* mult: mod=6 (noisy), car=0.5x */
+                    0x00, 0x00,     /* TL: both loud */
+                    0xF7, 0xF5,     /* AR/DR: instant attack, fast decay */
+                    0xFA, 0xFA,     /* SL/RR: decay to silence */
+                    0x3E,           /* L+R output, feedback=7, FM */
+                    344, 2);
+
+    /* Channel 1: wall tap -- short high click
+     * F-number 344 block 5 ~ 860 Hz */
+    opl_setup_voice(1, 1, 4,
+                    1, 1,           /* mult: both 1 */
+                    0x14, 0x00,     /* TL: mod=20, car=0 */
+                    0xF8, 0xF8,     /* AR/DR: F/8 -- very fast decay */
+                    0xFB, 0xFB,     /* SL/RR: F/B -- decay to silence */
+                    0x36,           /* L+R output, feedback=3, FM */
+                    344, 5);
+
+    /* Channel 4: wall sub-octave
+     * F-number 344 block 4 ~ 430 Hz */
+    opl_setup_voice(4, 7, 10,
+                    1, 1,
+                    0x14, 0x04,     /* carrier slightly quieter */
+                    0xF8, 0xF8,
+                    0xFB, 0xFB,
+                    0x36,
+                    344, 4);
+}
+
+static void play_floor(void)
+{
+    opl_keyon(0, 344, 3);
+    opl_keyon(2, 344, 2);
+    opl_keyon(3, 344, 2);
+}
+
+static void play_wall(void)
+{
+    opl_keyon(1, 344, 5);
+    opl_keyon(4, 344, 4);
 }
 
 int main(int argc, char **argv)
@@ -285,14 +373,8 @@ int main(int argc, char **argv)
         exit(1);
     }
 
-    /* Build sound effects and open the audio device. Floor thump
-       is low and loud; wall tap is higher and quieter. Running
-       silently if /dev/audio is unavailable is fine. */
-    buildsfx(sfx_floor, SFX_FRAMES_FLOOR, 110, 14000);
-    buildsfx(sfx_wall,  SFX_FRAMES_WALL,  330,  3500);
-    audio_fd = open("/dev/audio", O_WRONLY);
-    if (audio_fd < 0)
-        printf("bounce: /dev/audio unavailable, running silently\n");
+    /* Set up OPL3 FM voices for bounce sound effects. */
+    sfx_init();
 
     unsigned char field  = rgb(0,   16,  64);   /* dark blue field */
     unsigned char grid   = rgb(48,  80,  128);  /* lighter blue    */
@@ -371,17 +453,17 @@ int main(int argc, char **argv)
         if ((bx_s >> 8) - BALL_R <= 2) {
             bx_s = (BALL_R + 2) << 8;
             dx_s = -dx_s;
-            playsfx(sfx_wall, SFX_FRAMES_WALL);
+            play_wall();
         } else if ((bx_s >> 8) + BALL_R >= W - 2) {
             bx_s = (W - 2 - BALL_R) << 8;
             dx_s = -dx_s;
-            playsfx(sfx_wall, SFX_FRAMES_WALL);
+            play_wall();
         }
         int floor_s = (H - 2 - BALL_R) << 8;
         if (by_s >= floor_s) {
             by_s = 2 * floor_s - by_s;
             dy_s = -dy_s;
-            playsfx(sfx_floor, SFX_FRAMES_FLOOR);
+            play_floor();
         }
     }
 }

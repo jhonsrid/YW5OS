@@ -40,8 +40,5 @@ Programs live in `/bin/`. The shell automatically searches `/bin/` when a bare c
 | `vgmplay file.vgm` | Play VGM music files through the OPL3 FM synth. Pass a directory to shuffle-play all .vgm files (n/p=next/prev, q=quit) |
 | `gfxtest` | VGA Mode 13h graphics test pattern |
 | `bounce` | Spinning checkerboard ball demo (Mode 13h, 60 fps) |
-| `cc src.c -o out` | Convenience wrapper for `tcc` with sysroot flags pre-applied |
-| `tcc` | TCC 0.9.27 C compiler (cross-compiled to i386, self-hosting) |
 | `shutdown` | ACPI S5 power-off |
-| `memtest` | Test sbrk/malloc/free |
-| `runtests` | Run automated test suite (126 tests) |
+| `runtests` | Run automated test suite |

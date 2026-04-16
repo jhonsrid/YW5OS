@@ -1289,21 +1289,22 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_meminfo: {
-        /* struct meminfo has 12 uint32 fields. */
+        /* struct meminfo has 13 uint32 fields. */
         uint32 *out = (uint32 *)A0(tf);
         if (!useraddr_ok((uint32)out) ||
-            !useraddr_ok((uint32)out + 12 * sizeof(uint32) - 1)) {
+            !useraddr_ok((uint32)out + 13 * sizeof(uint32) - 1)) {
             tf->eax = (uint32)-1; break;
         }
         extern char __end[];
         extern uint32 tcp_pool_bytes(void);
         extern uint32 hostfs_pool_bytes(void);
         extern int    file_count_pipes(void);
+        extern uint32 ramdisk_size;
 
         uint32 user_total, nkstacks;
         proc_mem_usage(&user_total, &nkstacks);
 
-        uint32 total = kmem_total_phys();
+        uint32 total = kmem_total_phys() + ramdisk_size;
         uint32 free  = kmem_free_pages() * PAGE_SIZE;
 
         /* Reserved: page 0 (null guard) + VGA/ROM hole. Not kernel,
@@ -1346,6 +1347,7 @@ void syscall(struct trapframe *tf)
         out[9]  = kstacks;
         out[10] = pipes;
         out[11] = dyn_other;
+        out[12] = ramdisk_size;
         tf->eax = 0;
         break;
     }

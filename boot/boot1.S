@@ -48,6 +48,8 @@ _start:
     int     $0x13
     jc      read_fail
 
+    movw    $msg, %si
+    call    puts
     movb    drive, %dl
     ljmp    $0x0000, $0x7E00
 
@@ -119,8 +121,22 @@ read_ok:
     jnz     chs_loop
 
     /* Done -- hand off to boot2. */
+    movw    $msg, %si
+    call    puts
     movb    drive, %dl
     ljmp    $0x0000, $0x7E00
+
+    /* ---- Print NUL-terminated string at SI via BIOS teletype ------- */
+puts:
+    lodsb
+    testb   %al, %al
+    jz      puts_done
+    movb    $0x0E, %ah
+    movw    $0x0007, %bx
+    int     $0x10
+    jmp     puts
+puts_done:
+    ret
 
     /* ---- Error handlers ------------------------------------------ */
 read_fail:
@@ -157,3 +173,4 @@ cur_lba:    .word   0
 remaining:  .word   0
 buf_ptr:    .word   0
 retries:    .byte   0
+msg:        .asciz  "Loading yw5os...\r\n"
