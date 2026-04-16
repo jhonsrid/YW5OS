@@ -81,7 +81,8 @@ int   kill(int pid, int sig);
 int   chmod(const char *path, int mode);
 int   dup2(int oldfd, int newfd);
 int   readraw(void);
-int   readraw_nb(void);  /* non-blocking: -1 if no input, else byte */
+int   readraw_nb(void);  /* non-blocking console: -1 if no input, else byte */
+int   read_nb(int fd);   /* non-blocking read one byte from any fd */
 int   setfgpid(int pid); /* claim PID as foreground for terminal signals */
 int   settty(int pid);   /* set tty_pid on fd 0's socket for Ctrl-C */
 int   audioflush(void);  /* drop everything in flight on /dev/audio */
@@ -101,7 +102,25 @@ int   bind(int fd, int port);
 int   listen(int fd);
 int   accept(int fd);
 int   connect(int fd, unsigned int dst_ip, int port);
-int   ping(unsigned int dst_ip, int seq);  /* RTT µs, or -1 on timeout */
+int   ping(unsigned int dst_ip, int seq);  /* RTT us, or -1 on timeout */
+
+/* ---- HTTP client (http.c, in libc.so) ---- */
+
+/* Parse dotted-quad "1.2.3.4" to uint32 IP. Falls back to DNS if
+ * the string isn't a valid dotted-quad. Returns 0 on failure. */
+uint32 inet_addr(const char *s);
+
+/* DNS resolve (kernel syscall). Returns IP or 0 on failure. */
+uint32 resolve(const char *name);
+
+/* Parse "http://ip[:port]/path" into components. Returns 0 or -1. */
+int http_parse_url(const char *url, uint32 *host_ip, int *port,
+                   char *path, int pathmax);
+
+/* HTTP GET: connect, send request, write response body to out_fd.
+ * Returns body byte count, or -1 on error. *status_out gets the
+ * HTTP status code (200, 404, etc.) if non-NULL. */
+int http_get(const char *url, int out_fd, int *status_out);
 
 /* Process snapshot. Layout must match kernel struct ps_entry. */
 #define PS_UNUSED   0

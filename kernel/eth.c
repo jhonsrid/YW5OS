@@ -27,7 +27,7 @@ static mac_t our_mac;
 uint32 net_our_ip      = ((10u << 24) | (0u << 16) | (2u << 8) | 15u);
 uint32 net_gateway_ip  = ((10u << 24) | (0u << 16) | (2u << 8) |  2u);
 uint32 net_netmask     = 0xFFFFFF00u;
-uint32 net_dns_server  = 0;
+uint32 net_dns_server  = ((10u << 24) | (0u << 16) | (2u << 8) |  3u);
 
 void net_init(void)
 {

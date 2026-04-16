@@ -1579,6 +1579,30 @@ fbmap_done:
         tf->eax = 0;
         break;
     }
+    case SYS_resolve: {
+        const char *name = (const char *)A0(tf);
+        if (!useraddr_ok((uint32)name)) { tf->eax = 0; break; }
+        extern uint32 dns_resolve(const char *name);
+        tf->eax = dns_resolve(name);
+        break;
+    }
+    case SYS_read_nb: {
+        /* Non-blocking single-byte read from fd. Returns byte or -1. */
+        int rfd = (int)A0(tf);
+        if (rfd < 0 || rfd >= NOFILE || !curproc->ofile[rfd]) {
+            tf->eax = (uint32)-1; break;
+        }
+        struct file *f = curproc->ofile[rfd];
+        if (f->type == FD_DEVICE && f->major == CONSOLE) {
+            tf->eax = (uint32)console_readraw_nb();
+        } else if (f->type == FD_SOCKET) {
+            extern int tcp_socket_read_nb(struct tcb *t);
+            tf->eax = (uint32)tcp_socket_read_nb((struct tcb *)f->ip);
+        } else {
+            tf->eax = (uint32)-1;
+        }
+        break;
+    }
     default:
         printf("pid %d: unknown syscall %u\n", curproc->pid, num);
         tf->eax = (uint32)-1;

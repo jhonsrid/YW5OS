@@ -124,8 +124,13 @@ int ip_output_from(struct pbuf *p, uint32 src_ip, uint32 dst_ip, uint8 proto)
     ih->dst_ip    = htonl(dst_ip);
     ih->checksum  = ip_checksum(ih, 20);
 
+    /* If the destination is off-subnet, route through the gateway. */
+    uint32 arp_ip = dst_ip;
+    if ((dst_ip & net_netmask) != (src_ip & net_netmask))
+        arp_ip = net_gateway_ip;
+
     mac_t dst_mac;
-    if (arp_resolve(dst_ip, dst_mac) < 0)
+    if (arp_resolve(arp_ip, dst_mac) < 0)
         return -1;
 
     return eth_output(p, dst_mac, ETH_TYPE_IPV4);

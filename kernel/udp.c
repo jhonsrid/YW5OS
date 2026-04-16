@@ -13,6 +13,8 @@
 #include "printf.h"
 #include "net.h"
 
+extern void dns_input(struct pbuf *p, uint32 src_ip);
+
 void udp_input(struct pbuf *p, uint32 src_ip)
 {
     if (p->len < UDP_HDR_LEN)
@@ -24,9 +26,10 @@ void udp_input(struct pbuf *p, uint32 src_ip)
 
     pbuf_pull(p, UDP_HDR_LEN);
 
-    /* Single hardcoded dispatch for the only UDP user we have. */
     if (dst_port == 68)
         dhcp_input(p, src_ip, src_port);
+    else if (dst_port == 10053)
+        dns_input(p, src_ip);
 }
 
 int udp_output(struct pbuf *p, uint32 src_ip, uint16 src_port,

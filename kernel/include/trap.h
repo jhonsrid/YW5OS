@@ -132,5 +132,7 @@ struct trapframe {
 #define SYS_statfs    57
 #define SYS_meminfo   58
 #define SYS_settty    59
+#define SYS_resolve   60
+#define SYS_read_nb   61
 
 void trap(struct trapframe *tf);

@@ -30,12 +30,14 @@ Programs live in `/bin/`. The shell automatically searches `/bin/` when a bare c
 | `charset` | Display the CP437 character set (console only) |
 | `bench` | CPU benchmark -- integer, memory, branch, and syscall tests. Reports ops/sec for comparing emulator performance |
 | `stress` | Kernel stress test -- hammers syscalls, fork/wait, pipes, malloc/free. Includes memory leak detection. Ctrl-C for report |
-| `ping HOST [count]` | ICMP echo request, prints round-trip times |
+| `ping HOST [count]` | ICMP echo request, prints round-trip times. Supports hostnames via DNS |
+| `yget URL [file]` | Download a file via HTTP. Follows redirects. Supports DNS hostnames. Output to stdout or file |
 | `tcpc HOST PORT` | Connect to a TCP service and shovel bytes |
+| `tcptest [host]` | TCP/IP test suite -- tests ping, DNS, TCP echo, HTTP. Requires tools/tcptest.py on host |
 | `telnetd` | Remote shell over TCP (port 23) -- auto-started via /etc/autoexec.txt |
 | `beep [freq] [ms]` | Play a tone through SB16 (default: 440 Hz, 1000 ms) |
 | `play file.wav` | Play a 16-bit stereo WAV file (any rate, resampled to 44.1 kHz) |
-| `vgmplay file.vgm` | Play VGM music files through the OPL3 FM synth |
+| `vgmplay file.vgm` | Play VGM music files through the OPL3 FM synth. Pass a directory to shuffle-play all .vgm files (n/p=next/prev, q=quit) |
 | `gfxtest` | VGA Mode 13h graphics test pattern |
 | `bounce` | Spinning checkerboard ball demo (Mode 13h, 60 fps) |
 | `cc src.c -o out` | Convenience wrapper for `tcc` with sysroot flags pre-applied |

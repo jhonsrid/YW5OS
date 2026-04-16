@@ -10,26 +10,6 @@
 
 #include "ulib.h"
 
-static unsigned int parse_ip(const char *s)
-{
-    unsigned int ip = 0;
-    for (int part = 0; part < 4; part++) {
-        unsigned int v = 0;
-        if (*s < '0' || *s > '9') return 0;
-        while (*s >= '0' && *s <= '9') {
-            v = v * 10 + (unsigned)(*s - '0');
-            s++;
-        }
-        if (v > 255) return 0;
-        ip = (ip << 8) | v;
-        if (part < 3) {
-            if (*s != '.') return 0;
-            s++;
-        }
-    }
-    return ip;
-}
-
 static volatile int stop;
 static int sent, recvd;
 
@@ -45,9 +25,9 @@ int main(int argc, char **argv)
         printf("usage: ping HOST [count]\n");
         exit(1);
     }
-    unsigned int ip = parse_ip(argv[1]);
+    unsigned int ip = inet_addr(argv[1]);
     if (ip == 0) {
-        printf("ping: bad IP %s\n", argv[1]);
+        printf("ping: cannot resolve %s\n", argv[1]);
         exit(1);
     }
     int count = (argc >= 3) ? atoi(argv[2]) : 5;

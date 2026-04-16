@@ -20,13 +20,18 @@ See DOCUMENTATION directory for further documentation.
 - Interactive console with line editing (Ctrl-C/Ctrl-U/Ctrl-D)
 - Signal handling: `signal()`, `kill()`, Ctrl-C sends SIGINT, custom handlers with `sigreturn()`
 - TCP/IP stack: NE2000 (ne2k_isa) driver, Ethernet, ARP, IPv4, ICMP echo, UDP, DHCP client, multi-TCB TCP with BSD socket API (`socket`/`bind`/`listen`/`accept`/`connect`)
-- Inetd-style **telnetd** service for remote shell access over TCP -- system services declared in `init` and launched at boot
+- DNS resolver (kernel, UDP, cached) -- hostnames work in `ping`, `yget`, and the HTTP library
+- HTTP/1.0 client library (shared library) with redirect following -- used by `yget`
+- Inetd-style **telnetd** service for remote shell with IAC negotiation, character mode, server-side echo, command history, tab completion, and line editing over TCP
+- Full-screen text editor (`edit`) in the style of MS-DOS EDIT -- menus, multi-file windows, block mark/cut/copy/paste, find/goto
+- TUI library (tui.h/tui.c) -- cursor control, colours, box drawing, menus, dialogs, input fields
 - Kernel ring-buffer log (`klog`) tagged by subsystem with wall-clock timestamps; user-space `rlog()` and `dmesg [tag]` viewer
-- Process listing via `ps` syscall and command
+- Process listing (`ps`), live CPU monitor (`top`), command timer (`time`), CPU benchmark (`bench`)
 - ACPI S5 shutdown (`shutdown` command)
-- Shell with command execution, pipes, redirection, command history (Up/Down arrows), background jobs (`&`), and builtins: `cd`, `export`, `env`, `jobs`, `fg`, `bg`, `kill`, `exit`/`logout`
-- Two boot paths: multiboot1 ELF (`make run`) and a custom MBR/stage-2 bootloader on a single 64 MiB disk image (`make run-disk` / 86Box)
-- User programs: echo, cat, ls, cp, mv, mkdir, rm, wc, pwd, sleep, chmod, more, date, clear, ps, dmesg, charset, ping, echod, tcpc, telnetd, beep, play, vgmplay, gfxtest, bounce, stress, memtest, runtests, shutdown, cc, **tcc**
+- Shell with command execution, pipes, redirection, command history (Up/Down arrows), tab completion, background jobs (`&`), and builtins: `cd`, `export`, `env`, `jobs`, `fg`, `bg`, `kill`, `exit`/`logout`
+- Boot services configured via `/etc/autoexec.txt`
+- Two boot paths: multiboot1 ELF (`make run`) and a custom MBR/stage-2 bootloader on a single 40 MiB disk image (`make run-disk` / 86Box)
+- User programs: echo, cat, ls, cp, mv, mkdir, rm, wc, pwd, sleep, chmod, more, date, clear, df, du, mem, ps, top, time, dmesg, charset, ping, yget, tcpc, tcptest, telnetd, beep, play, vgmplay, gfxtest, bounce, edit, bench, stress, memtest, runtests, shutdown, cc, **tcc**
 - Self-hosting C compiler (TCC 0.9.27 cross-compiled to i386)
 - Automated tests (`make test` or `runtests` from inside the OS -- 126 tests)
 

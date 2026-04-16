@@ -73,6 +73,8 @@ static unsigned int deadline;      /* uptime_us at which next write fires  */
 static int paused;
 static int seek_delta_sec;         /* +10 / -10 / 0 */
 static int quit_flag;
+static int skip_flag;              /* next song in playlist */
+static int prev_flag;              /* previous song in playlist */
 static int has_console;            /* readraw_nb is gated to local console */
 
 /* ---- Buffered byte reader ---------------------------------------- */
@@ -137,8 +139,12 @@ static unsigned int samples_to_us(unsigned int n)
 static void opl3_silence(void)
 {
     for (int ch = 0; ch < 9; ch++) {
-        opl3(0xB0 + ch, 0x00);
-        opl3(0x1B0 + ch, 0x00);
+        opl3(0xB0 + ch, 0x00);      /* bank 0: key off */
+        opl3(0x1B0 + ch, 0x00);     /* bank 1: key off */
+    }
+    for (int op = 0; op < 22; op++) {
+        opl3(0x40 + op, 0x3F);      /* bank 0: max attenuation */
+        opl3(0x140 + op, 0x3F);     /* bank 1: max attenuation */
     }
 }
 
@@ -225,10 +231,8 @@ static void show_progress(void)
 
 static void poll_keys(void)
 {
-    if (!has_console)
-        return;
     for (;;) {
-        int c = readraw_nb();
+        int c = read_nb(0);
         if (c < 0) return;
         switch (c) {
         case ' ':
@@ -242,6 +246,12 @@ static void poll_keys(void)
         case 'b': case 'B':
             seek_delta_sec = -10;
             break;
+        case 'n': case 'N':
+            skip_flag = 1;      /* next song */
+            return;
+        case 'p': case 'P':
+            prev_flag = 1;      /* previous song */
+            return;
         case 'q': case 'Q':
             quit_flag = 1;
             return;
@@ -447,52 +457,44 @@ static void seek_backward(unsigned int delta_samples)
 
 /* ---- main -------------------------------------------------------- */
 
-int main(int argc, char **argv)
+/* Play one VGM file. Returns: 0=finished, 1=skip next, -1=skip prev, 2=quit */
+static int play_one(const char *path, const char *display_name)
 {
-    if (argc < 2) {
-        printf("usage: vgmplay file.vgm\n");
-        exit(1);
-    }
-
-    fd = open(argv[1], O_RDONLY);
+    fd = open(path, O_RDONLY);
     if (fd < 0) {
-        printf("vgmplay: cannot open %s\n", argv[1]);
-        exit(1);
+        printf("vgmplay: cannot open %s\n", path);
+        return 0;
     }
 
-    /* Catch Ctrl-C so we can run the silence sweep before exiting.
-       Without this the kernel default SIGINT handler just exit()s
-       and any held notes keep ringing through the OPL3. */
-    signal(SIGINT, on_sigint);
+    /* Reset playback state. */
+    rpos = rlen = 0;
+    us_acc = 0;
+    cur_samples = 0;
+    paused = 0;
+    seek_delta_sec = 0;
+    skip_flag = 0;
+    prev_flag = 0;
+    track_name[0] = game_name[0] = system_name[0] = 0;
+    author_name[0] = release_date[0] = ripper_name[0] = 0;
 
-    /* Local-console-only controls; telnet sessions get a -1 from
-       readraw_nb under the proc_has_console gate. */
-    struct stat st;
-    has_console = (fstat(0, &st) == 0 && st.type == T_DEVICE);
-
-    /* Read 0x100 bytes of header -- VGM 1.71 uses up to 0xC0, but
-       we only care about fields up through the OPL3 clock at 0x5C. */
     unsigned char hdr[0x100];
     for (int i = 0; i < (int)sizeof(hdr); i++) {
         int c = rd_byte();
-        if (c < 0) { printf("vgmplay: short header\n"); exit(1); }
+        if (c < 0) { close(fd); return 0; }
         hdr[i] = (unsigned char)c;
     }
 
     if (hdr[0]!='V' || hdr[1]!='g' || hdr[2]!='m' || hdr[3]!=' ') {
-        printf("vgmplay: not a VGM file\n");
-        exit(1);
+        close(fd);
+        return 0;
     }
 
     unsigned int version       = u32le_at(hdr + 0x08);
     unsigned int gd3_off_rel   = u32le_at(hdr + 0x14);
     total_samples              = u32le_at(hdr + 0x18);
-    /* loop_offset_rel at 0x1C is unused -- we don't loop yet. */
     loop_samples               = u32le_at(hdr + 0x20);
     (void)loop_samples;
 
-    /* For VGM 1.50+ the data offset lives at 0x34 (relative to 0x34
-       itself). For pre-1.50 files, data starts at the fixed 0x40. */
     unsigned int data_off_rel  = u32le_at(hdr + 0x34);
     data_abs = (version >= 0x150 && data_off_rel != 0)
                    ? 0x34 + data_off_rel
@@ -505,67 +507,43 @@ int main(int argc, char **argv)
     if      (ymf262_clk) chip = "OPL3";
     else if (ym3812_clk) chip = "OPL2";
 
-    /* Parse GD3 metadata if present. parse_gd3 lseeks freely; we
-       reset the buffered reader afterwards. */
     if (gd3_off_rel != 0)
         parse_gd3(0x14 + gd3_off_rel);
 
     /* Banner. */
-    printf("vgmplay: %s\n",
-           track_name[0] ? track_name : argv[1]);
-    if (game_name[0] && system_name[0])
-        printf("         %s (%s)\n", game_name, system_name);
-    else if (game_name[0])
+    printf("\nvgmplay: %s\n",
+           track_name[0] ? track_name : display_name);
+    if (game_name[0])
         printf("         %s\n", game_name);
-    else if (system_name[0])
-        printf("         (%s)\n", system_name);
     if (author_name[0])
         printf("         by %s\n", author_name);
-    if (ripper_name[0])
-        printf("         ripped by %s%s%s\n",
-               ripper_name,
-               release_date[0] ? ", " : "",
-               release_date[0] ? release_date : "");
     char dur[8];
     fmt_mmss(total_samples / 44100, dur);
-    printf("         VGM %x.%02x, %s clk=%u, %s\n",
-           (version >> 8) & 0xFF, version & 0xFF,
-           chip, ymf262_clk ? ymf262_clk : ym3812_clk, dur);
-    if (has_console)
-        printf("         [space=pause f=+10s b=-10s q=quit]\n");
+    printf("         %s, %s, %s\n", chip, dur, display_name);
+    printf("         [space=pause f/b=seek n/p=next/prev q=quit]\n");
 
-    /* For OPL2 files, drop the chip out of OPL3 mode by clearing
-       the NEW bit (bank 1 reg 0x05). The first opl3() call will
-       lazily run the kernel init which sets NEW=1; the explicit
-       clear here puts us back into OPL2-compat mode so per-channel
-       writes to 0xC0+ch don't need the OPL3 L/R stereo bits. */
     if (ym3812_clk && !ymf262_clk)
         opl3(0x105, 0x00);
 
-    /* Reposition the buffered reader at the start of the data block. */
     lseek(fd, (int)data_abs, SEEK_SET);
     rpos = rlen = 0;
 
     deadline = uptime_us();
 
-    while (!quit_flag) {
+    while (!quit_flag && !skip_flag && !prev_flag) {
         poll_keys();
 
-        /* Pause loop -- sit here until the user unpauses, quits, or
-           queues a seek. */
         if (paused) {
-            while (paused && !quit_flag && seek_delta_sec == 0) {
+            while (paused && !quit_flag && !skip_flag && !prev_flag
+                   && seek_delta_sec == 0) {
                 show_progress();
                 usleep(50000);
                 poll_keys();
             }
-            if (quit_flag) break;
-            deadline = uptime_us();    /* re-anchor on resume */
+            if (quit_flag || skip_flag || prev_flag) break;
+            deadline = uptime_us();
         }
 
-        /* Seek requests. seek_forward/backward leave the file
-           position and chip state at the new target; we just
-           re-anchor the wall-clock deadline. */
         if (seek_delta_sec != 0) {
             if (seek_delta_sec > 0)
                 seek_forward((unsigned int)seek_delta_sec * 44100u);
@@ -577,7 +555,6 @@ int main(int argc, char **argv)
             continue;
         }
 
-        /* One stream command, then sleep until its deadline. */
         unsigned int ws = 0;
         if (step_one(&ws) < 0) break;
         cur_samples += ws;
@@ -587,14 +564,11 @@ int main(int argc, char **argv)
         deadline += samples_to_us(ws);
         int wait_us = (int)(deadline - uptime_us());
         while (wait_us > 0) {
-            /* Cap each sleep at 50 ms so a song with multi-second
-               waits between events still feels responsive to
-               keyboard input. */
             unsigned int chunk = (wait_us > 50000) ? 50000u
                                                    : (unsigned int)wait_us;
             usleep(chunk);
             poll_keys();
-            if (quit_flag || paused || seek_delta_sec != 0)
+            if (quit_flag || skip_flag || prev_flag || paused || seek_delta_sec != 0)
                 break;
             wait_us = (int)(deadline - uptime_us());
         }
@@ -602,8 +576,120 @@ int main(int argc, char **argv)
     }
 
     opl3_silence();
-
-    printf("\nvgmplay: done\n");
     close(fd);
+
+    if (quit_flag) return 2;
+    if (prev_flag) return -1;
+    if (skip_flag) return 1;
+    return 0;  /* song finished naturally */
+}
+
+/* ---- Playlist / directory scanner -------------------------------- */
+
+#define MAX_SONGS 2048
+#define MAX_PATH  256
+
+static char (*playlist)[MAX_PATH];  /* malloc'd array */
+static int  nsongs;
+
+static int ends_with_vgm(const char *name)
+{
+    int len = strlen(name);
+    if (len < 4) return 0;
+    return (name[len-4] == '.' &&
+            (name[len-3] == 'v' || name[len-3] == 'V') &&
+            (name[len-2] == 'g' || name[len-2] == 'G') &&
+            (name[len-1] == 'm' || name[len-1] == 'M'));
+}
+
+static void scan_dir(const char *dirpath)
+{
+    int dfd = open(dirpath, O_RDONLY);
+    if (dfd < 0) return;
+
+    struct dirent de;
+    while (read(dfd, &de, sizeof(de)) == sizeof(de)) {
+        if (de.inum == 0) continue;
+        if (de.name[0] == '.') continue;
+
+        char path[MAX_PATH];
+        snprintf(path, MAX_PATH, "%s/%s", dirpath, de.name);
+
+        struct stat st;
+        if (stat(path, &st) < 0) continue;
+
+        if (st.type == T_DIR) {
+            scan_dir(path);
+        } else if (ends_with_vgm(de.name) && nsongs < MAX_SONGS) {
+            memmove(playlist[nsongs], path, strlen(path) + 1);
+            nsongs++;
+        }
+    }
+    close(dfd);
+}
+
+static void shuffle(void)
+{
+    unsigned int seed = uptime_us() ^ (unsigned int)getpid();
+    for (int i = nsongs - 1; i > 0; i--) {
+        seed = seed * 1103515245u + 12345u;
+        int j = (int)((seed >> 16) % (unsigned int)(i + 1));
+        char tmp[MAX_PATH];
+        memmove(tmp, playlist[i], MAX_PATH);
+        memmove(playlist[i], playlist[j], MAX_PATH);
+        memmove(playlist[j], tmp, MAX_PATH);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) {
+        printf("usage: vgmplay <file.vgm | directory>\n");
+        exit(1);
+    }
+
+    signal(SIGINT, on_sigint);
+
+    struct stat st;
+    has_console = (fstat(0, &st) == 0 && st.type == T_DEVICE);
+
+    /* Check if argument is a directory. */
+    if (stat(argv[1], &st) < 0) {
+        printf("vgmplay: cannot stat %s\n", argv[1]);
+        exit(1);
+    }
+
+    if (st.type == T_DIR) {
+        /* Directory mode: scan for .vgm files, shuffle, play all. */
+        playlist = malloc(MAX_SONGS * MAX_PATH);
+        if (!playlist) {
+            printf("vgmplay: out of memory\n");
+            exit(1);
+        }
+        nsongs = 0;
+        scan_dir(argv[1]);
+        if (nsongs == 0) {
+            printf("vgmplay: no .vgm files found in %s\n", argv[1]);
+            exit(1);
+        }
+        shuffle();
+        printf("vgmplay: %d songs from %s (shuffled)\n", nsongs, argv[1]);
+
+        int idx = 0;
+        while (idx >= 0 && idx < nsongs) {
+            int r = play_one(playlist[idx], playlist[idx]);
+            if (r == 2) break;           /* quit */
+            if (r == -1) {               /* previous */
+                if (idx > 0) idx--;
+            } else {
+                idx++;                   /* next or finished */
+            }
+        }
+        printf("\nvgmplay: playlist done\n");
+    } else {
+        /* Single file mode. */
+        play_one(argv[1], argv[1]);
+    }
+
     return 0;
 }

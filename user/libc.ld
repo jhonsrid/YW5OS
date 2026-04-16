@@ -5,7 +5,7 @@
  * is per-process (allocated and initialized fresh on each exec).
  */
 
-ENTRY(_libc_dummy)
+ENTRY(0)
 OUTPUT_FORMAT(elf32-i386)
 OUTPUT_ARCH(i386)
 

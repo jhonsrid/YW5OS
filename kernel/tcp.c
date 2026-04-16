@@ -52,7 +52,7 @@ enum tcp_state {
 #define RTO_INITIAL_MS  50        /* aggressive; 86Box NE2000 has consistent
                                      first-send delays where retransmit
                                      always succeeds immediately */
-#define RT_MAX_ATTEMPTS 6
+#define RT_MAX_ATTEMPTS 8
 
 struct tcb {
     enum tcp_state state;
@@ -244,7 +244,10 @@ static void tcp_send(struct tcb *t, uint8 flags, const void *data, int data_len)
     if (flags & TCP_SYN) t->rt_syn_pending = 1;
     if (flags & TCP_FIN) t->rt_fin_pending = 1;
     if (data_len > 0 || (flags & (TCP_SYN | TCP_FIN))) {
-        t->rt_deadline_us = uptime_us() + (uint32)RTO_INITIAL_MS * 1000u;
+        /* SYN uses a slightly longer RTO than data since SLIRP
+           needs to create the host-side connection. */
+        uint32 rto = (flags & TCP_SYN) ? 250 : RTO_INITIAL_MS;
+        t->rt_deadline_us = uptime_us() + rto * 1000u;
         t->rt_attempts    = 0;
     }
 
@@ -669,10 +672,19 @@ int tcp_socket_connect(struct tcb *t, uint32 dst_ip, uint16 dst_port)
     tcp_send(t, TCP_SYN, 0, 0);
     t->state = TCP_SYN_SENT;
 
+    /* Wait up to 10 seconds for the connection to establish. */
+    extern volatile uint32 ticks;
+    uint32 deadline = ticks + 10000;
     while (t->state == TCP_SYN_SENT) {
         if (curproc && (curproc->killed || curproc->pending_sig))
             return -1;
+        if ((int)(ticks - deadline) >= 0) {
+            tcb_free(t);
+            return -1;
+        }
+        curproc->sleep_until = deadline;
         sleep(&t->state);
+        curproc->sleep_until = 0;
     }
     return (t->state == TCP_ESTABLISHED) ? 0 : -1;
 }
@@ -689,15 +701,6 @@ int tcp_socket_read(struct tcb *t, char *dst, int n)
             return 0;
         if (curproc && (curproc->killed || curproc->pending_sig))
             return -1;
-        /* Poll the NE2000 before sleeping in case an IRQ was missed
-           or delayed (common on 86Box). This adds negligible overhead
-           but avoids 1-second stalls waiting for the retransmit timer. */
-        extern void ne2000_intr(void);
-        sti();
-        ne2000_intr();
-        cli();
-        if (t->rx_len > 0)
-            break;
         sleep(&t->rx_buf);
     }
 
@@ -706,15 +709,30 @@ int tcp_socket_read(struct tcb *t, char *dst, int n)
     memmove(t->rx_buf, t->rx_buf + copy, t->rx_len - copy);
     t->rx_len -= copy;
 
-    /* Send deferred ACK from process context. The ISR sets
-     * ack_needed instead of sending directly to avoid NE2000
-     * Remote DMA conflicts with RX ring processing. */
+    /* Send ACK from process context when the window has opened
+     * significantly (>= half the buffer). Avoids silly-window
+     * syndrome where tiny ACK-per-read updates starve throughput.
+     * Also ACK if the buffer is now empty (final ACK). */
     if (t->ack_needed &&
         (t->state == TCP_ESTABLISHED || t->state == TCP_CLOSE_WAIT)) {
-        t->ack_needed = 0;
-        tcp_send(t, TCP_ACK, 0, 0);
+        int window = RX_BUF_SIZE - t->rx_len;
+        if (window >= RX_BUF_SIZE / 2 || t->rx_len == 0) {
+            t->ack_needed = 0;
+            tcp_send(t, TCP_ACK, 0, 0);
+        }
     }
     return copy;
+}
+
+/* Non-blocking single-byte read. Returns byte or -1. */
+int tcp_socket_read_nb(struct tcb *t)
+{
+    if (!t || t->rx_len <= 0)
+        return -1;
+    unsigned char ch = t->rx_buf[0];
+    memmove(t->rx_buf, t->rx_buf + 1, t->rx_len - 1);
+    t->rx_len--;
+    return (int)ch;
 }
 
 void tcp_set_tty_pid(struct tcb *t, int pid)

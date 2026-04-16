@@ -30,7 +30,6 @@ extern char initcode_end[];
 void proc_release_fb(struct proc *p)
 {
     if (p->fb_mapped) {
-        klog("vga", "release_fb pid=%d", p->pid);
         vga_exit_mode13_to_text3();
         p->fb_mapped = 0;
     }

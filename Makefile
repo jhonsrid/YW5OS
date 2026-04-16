@@ -32,7 +32,7 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
         $(K)/spinlock.o $(K)/bio.o $(K)/log.o $(K)/fs.o $(K)/ide.o \
         $(K)/file.o $(K)/pipe.o $(K)/sb16.o $(K)/opl3.o \
         $(K)/ne2000.o $(K)/eth.o $(K)/arp.o $(K)/ip.o $(K)/icmp.o \
-        $(K)/tcp.o $(K)/udp.o $(K)/dhcp.o $(K)/hostfs.o $(K)/shlib.o
+        $(K)/tcp.o $(K)/udp.o $(K)/dhcp.o $(K)/dns.o $(K)/hostfs.o $(K)/shlib.o
 
 # Same object list but compiled into kernel-disk/ with FS_LBA_OFFSET=2048.
 # Used to build kernel-disk.elf, the variant that goes inside disk.img.
@@ -47,7 +47,7 @@ USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
 USER_COMMON = user/entry.o user/usys.o user/ulib.o user/stdio.o user/setjmp.o
 
 # Shared library: same objects minus entry.o (which stays per-binary).
-LIBC_OBJS = user/usys.o user/ulib.o user/stdio.o user/setjmp.o user/tui.o
+LIBC_OBJS = user/usys.o user/ulib.o user/stdio.o user/setjmp.o user/tui.o user/http.o
 
 USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
               user/_cp user/_mv user/_cc user/_df user/_du user/_mem \
@@ -55,7 +55,8 @@ USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
               user/_chmod user/_more user/_date user/_clear \
               user/_memtest user/_runtests \
               user/_beep user/_play user/_vgmplay \
-              user/_stress user/_bench user/_tcpc user/_ping user/_telnetd \
+              user/_stress user/_bench \
+              user/_tcpc user/_tcptest user/_ping user/_telnetd user/_yget \
               user/_ps user/_top user/_time user/_dmesg user/_charset \
               user/_edit \
               user/_gfxtest user/_bounce \
