@@ -86,6 +86,36 @@ void ide_init(void)
  * The buf's blockno is in filesystem-block units; convert to LBA by
  * multiplying by SECT_PER_BLK.
  */
+/*
+ * ide_raw_rw - Read or write raw 512-byte sectors at absolute LBA.
+ *
+ * Bypasses the buffer cache and fs_lba_offset. Used by sysinstall
+ * to write boot sectors and filesystem directly to an IDE disk.
+ * Only safe when the kernel is running from ramdisk (floppy boot).
+ */
+int ide_raw_rw(uint32 lba, uint8 *buf, int write)
+{
+    ide_wait(0);
+
+    outb(IDE_CTL,  0x02);
+    outb(IDE_NSECT, 1);
+    outb(IDE_LBA0,  lba         & 0xFF);
+    outb(IDE_LBA1, (lba >>  8)  & 0xFF);
+    outb(IDE_LBA2, (lba >> 16)  & 0xFF);
+    outb(IDE_DRV,  0xE0 | ((lba >> 24) & 0x0F));
+    outb(IDE_CMD,  write ? IDE_CMD_WRITE : IDE_CMD_READ);
+
+    if (write) {
+        if (ide_wait(1) < 0) return -1;
+        outsl(IDE_DATA, buf, SECTOR_SIZE / 4);
+        if (ide_wait(1) < 0) return -1;
+    } else {
+        if (ide_wait(1) < 0) return -1;
+        insl(IDE_DATA, buf, SECTOR_SIZE / 4);
+    }
+    return 0;
+}
+
 void ide_rw(struct buf *b, int write)
 {
     if (b->blockno >= 0xFFFFFFFFu / SECT_PER_BLK)

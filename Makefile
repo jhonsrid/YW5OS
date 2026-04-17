@@ -55,7 +55,8 @@ USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
               user/_ps user/_top user/_time user/_dmesg user/_charset \
               user/_edit \
               user/_gfxtest user/_bounce \
-              user/_shutdown user/_runtests
+              user/_shutdown user/_runtests user/_setup \
+              user/_reclaim
 
 all: disk.img floppy.img
 	@rm -f kernel.elf fs.img fs-floppy.img
@@ -76,7 +77,7 @@ user/libc_syms.ld: user/libc.so
 mkfs: mkfs.c
 	cc -Wall -Wextra -O2 -o $@ $<
 
-fs.img: mkfs $(USER_PROGS) user/libc.so
+fs.img: mkfs $(USER_PROGS) user/libc.so boot/boot1.bin boot/boot2-disk.bin
 	./mkfs $@ 10192 $(USER_PROGS)
 
 # --- Build rules ---
@@ -252,7 +253,7 @@ $(BOOT)/boot1-floppy.bin: $(BOOT)/boot1-floppy.o
 	printf '\x55\xAA' | dd of=$@ bs=1 seek=510 count=2 conv=notrunc status=none; \
 	rm -f $@.tmp
 
-fs-floppy.img: mkfs $(USER_PROGS) user/libc.so
+fs-floppy.img: mkfs $(USER_PROGS) user/libc.so boot/boot1.bin boot/boot2-disk.bin
 	./mkfs $@ $(FLOPPY_FSBLOCKS) $(USER_PROGS)
 
 floppy.img: $(BOOT)/boot1-floppy.bin $(BOOT)/boot2-floppy.bin kernel.elf fs-floppy.img

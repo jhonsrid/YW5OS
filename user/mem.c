@@ -25,8 +25,9 @@ int main(int argc, char **argv)
     uint32 dyn_total = mi.user_total + mi.kstacks + mi.pipes
                      + mi.alloc_other;
 
-    /* Kernel static = usable - free - dynamic - ramdisk. */
-    uint32 kern_total = usable - mi.free - dyn_total - mi.ramdisk;
+    /* Kernel static = usable - free - dynamic - ramdisk - imgcopy. */
+    uint32 kern_total = usable - mi.free - dyn_total
+                      - mi.ramdisk - mi.kern_imgcopy;
     uint32 kern_other = kern_total > (mi.kern_code + kern_pools)
                           ? kern_total - mi.kern_code - kern_pools : 0;
 
@@ -47,6 +48,9 @@ int main(int argc, char **argv)
     printf("    Page tables   %6u KiB\n", mi.alloc_other / 1024);
     if (mi.ramdisk)
         printf("  RAM disk        %6u KiB\n", mi.ramdisk / 1024);
+    if (mi.kern_imgcopy)
+        printf("  Kernel image    %6u KiB  run 'reclaim' to free, (can't run 'setup' after!)\n",
+            mi.kern_imgcopy / 1024);
     printf("  Free            %6u KiB\n", mi.free / 1024);
     return 0;
 }

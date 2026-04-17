@@ -169,6 +169,7 @@ struct meminfo {
     uint32 pipes;           /* active pipe pages */
     uint32 alloc_other;     /* residual (page tables, ...) */
     uint32 ramdisk;         /* RAM disk (floppy boot), 0 if IDE */
+    uint32 kern_imgcopy;    /* kernel ELF copy at 0x10000 (floppy), 0 if reclaimed */
 };
 int   meminfo(struct meminfo *mi);
 
@@ -219,6 +220,12 @@ int   fbpresent(const void *src, int x, int y, int w, int h);
                        /* atomic vsync + dirty-rect blit (tear-free) */
 int   opl3(int reg, int val);  /* OPL3 FM register write (lazy init) */
 int   usleep(unsigned int us); /* sleep N microseconds, yields the CPU */
+int   diskrw(uint32 lba, void *buf, uint32 nsectors, int write);
+                       /* raw 512-byte sector I/O on IDE (floppy boot only) */
+int   readkimg(void *buf, uint32 offset, uint32 len);
+                       /* read raw kernel ELF from 0x10000 (floppy boot only) */
+int   reclaimkimg(void);
+                       /* free kernel ELF pages back to allocator */
 
 /* Framebuffer info (matches kernel struct fbinfo) */
 struct fbinfo {

@@ -104,11 +104,19 @@ void kinit(uint32 phys_top)
        skipped so null-pointer dereferences still fault. The VGA
        hole at 0xA0000..0xBFFFF is hardware video RAM and the ROM
        area at 0xC0000..0xFFFFF is read-only; neither is usable.
-       This reclaims ~604 KiB of real RAM (pages 0x1000..0x9FFFF). */
+
+       When booted from floppy, boot2.S loaded the raw kernel ELF
+       to physical 0x10000 (640 sectors = 320 KiB, ending at 0x60000).
+       Preserve that region so sysinstall can read it and write it
+       to the hard disk. */
+    extern uint32 ramdisk_pa;
     for (uint32 a = (uint32)P2V(0x1000);
          a < (uint32)P2V(0xA0000);
-         a += PAGE_SIZE)
+         a += PAGE_SIZE) {
+        if (ramdisk_pa && V2P(a) >= 0x10000 && V2P(a) < 0x60000)
+            continue;
         kfree((void *)a);
+    }
 
     initial_nfree = kmem.nfree;
 
@@ -124,6 +132,36 @@ void kinit(uint32 phys_top)
     klog("kinit", "%u free pages (%u KiB), total managed %u KiB",
            kmem.nfree, (kmem.nfree * PAGE_SIZE) / 1024,
            total_phys / 1024);
+}
+
+/* Reclaim the kernel ELF image preserved at 0x10000-0x5FFFF.
+ * Called once after sysinstall is done (or by the reclaim command
+ * when using the floppy as a live system). Returns the number of
+ * pages freed, or 0 if already reclaimed. */
+static int kimg_reclaimed;
+
+int kmem_reclaim_kimg(void)
+{
+    extern uint32 ramdisk_pa;
+    if (!ramdisk_pa || kimg_reclaimed)
+        return 0;
+    kimg_reclaimed = 1;
+    int n = 0;
+    for (uint32 a = (uint32)P2V(0x10000);
+         a < (uint32)P2V(0x60000);
+         a += PAGE_SIZE) {
+        kfree((void *)a);
+        n++;
+    }
+    total_phys += n * PAGE_SIZE;
+    initial_nfree += n;
+    return n;
+}
+
+int kmem_kimg_present(void)
+{
+    extern uint32 ramdisk_pa;
+    return ramdisk_pa && !kimg_reclaimed;
 }
 
 uint32 kmem_free_pages(void)

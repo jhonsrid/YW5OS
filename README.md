@@ -31,7 +31,7 @@ See DOCUMENTATION directory for further documentation.
 - Shell with command execution, pipes, redirection, command history (Up/Down arrows), tab completion, background jobs (`&`), and builtins: `cd`, `export`, `env`, `jobs`, `fg`, `bg`, `kill`, `exit`/`logout`
 - Boot services configured via `/etc/autoexec.txt`
 - Two boot paths: custom MBR/stage-2 bootloader on a 40 MiB hard disk image (`make run` / 86Box) and a bootable 1.44 MB floppy image with RAM disk filesystem
-- User programs: echo, cat, ls, cp, mv, mkdir, rm, wc, pwd, sleep, chmod, more, date, clear, df, du, mem, ps, top, time, dmesg, charset, ping, yget, tcpc, tcptest, telnetd, beep, play, vgmplay, gfxtest, bounce, edit, bench, stress, runtests, shutdown
+- User programs: echo, cat, ls, cp, mv, mkdir, rm, wc, pwd, sleep, chmod, more, date, clear, df, du, mem, ps, top, time, dmesg, charset, ping, yget, tcpc, tcptest, telnetd, beep, play, vgmplay, gfxtest, bounce, edit, bench, stress, runtests, setup, reclaim, shutdown
 
 # Hardware requirements
 - Intel 80486SX or above
@@ -102,6 +102,8 @@ Layout:
 During boot, the stage-2 loader reads the filesystem sectors into extended memory at the top of RAM (just below the physical memory ceiling) using per-sector switches between real mode (for BIOS disk reads) and 16-bit protected mode (for the extended-memory copy). The kernel's IDE driver detects the RAM disk and serves all block I/O from memory.
 
 Requires 4 MB RAM minimum (the kernel is ~1 MB plus ~1 MB RAM disk).
+
+The floppy includes a `setup` command that installs yw5os to an IDE hard disk -- it writes the boot chain, kernel, and copies all files from the running ramdisk to a new filesystem on the hard disk. Run `reclaim` instead if you want to use the floppy as a live system without installing (frees 320 KiB of memory used by the kernel image copy).
 
 # 86Box
 86Box config file and NVRAM provided in 86BOX directory. Edit the '86box.cfg' file to contain the full path to 'disk.img', and then import it into 86Box via:

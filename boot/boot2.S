@@ -257,6 +257,10 @@ fl_fs_err:
 fl_fs_done:
     xorw    %ax, %ax
     movw    %ax, %es
+    /* Turn off the floppy drive motor. */
+    movw    $0x3F2, %dx             /* FDC Digital Output Register */
+    movb    $0x0C, %al              /* no motors, DMA on, no reset */
+    outb    %al, %dx
 
 skip_floppy_load:
     cli

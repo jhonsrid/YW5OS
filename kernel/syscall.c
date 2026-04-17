@@ -1289,10 +1289,10 @@ void syscall(struct trapframe *tf)
         break;
     }
     case SYS_meminfo: {
-        /* struct meminfo has 13 uint32 fields. */
+        /* struct meminfo has 14 uint32 fields. */
         uint32 *out = (uint32 *)A0(tf);
         if (!useraddr_ok((uint32)out) ||
-            !useraddr_ok((uint32)out + 13 * sizeof(uint32) - 1)) {
+            !useraddr_ok((uint32)out + 14 * sizeof(uint32) - 1)) {
             tf->eax = (uint32)-1; break;
         }
         extern char __end[];
@@ -1300,11 +1300,16 @@ void syscall(struct trapframe *tf)
         extern uint32 hostfs_pool_bytes(void);
         extern int    file_count_pipes(void);
         extern uint32 ramdisk_size;
+        extern uint32 ramdisk_pa;
+
+        /* Kernel image copy: 320 KiB if floppy-booted and not yet reclaimed */
+        extern int kmem_kimg_present(void);
+        uint32 imgcopy = kmem_kimg_present() ? 640 * 512 : 0;
 
         uint32 user_total, nkstacks;
         proc_mem_usage(&user_total, &nkstacks);
 
-        uint32 total = kmem_total_phys() + ramdisk_size;
+        uint32 total = kmem_total_phys() + ramdisk_size + imgcopy;
         uint32 free  = kmem_free_pages() * PAGE_SIZE;
 
         /* Reserved: page 0 (null guard) + VGA/ROM hole. Not kernel,
@@ -1348,6 +1353,7 @@ void syscall(struct trapframe *tf)
         out[10] = pipes;
         out[11] = dyn_other;
         out[12] = ramdisk_size;
+        out[13] = imgcopy;
         tf->eax = 0;
         break;
     }
@@ -1603,6 +1609,71 @@ fbmap_done:
         } else {
             tf->eax = (uint32)-1;
         }
+        break;
+    }
+    case SYS_diskrw: {
+        /* Raw 512-byte sector I/O on the IDE hard disk.
+           Only permitted when booted from floppy (ramdisk active)
+           to prevent overwriting the running filesystem. */
+        extern uint32 ramdisk_pa;
+        extern int ide_raw_rw(uint32 lba, uint8 *buf, int write);
+        if (!ramdisk_pa) { tf->eax = (uint32)-1; break; }
+
+        uint32 lba     = A0(tf);
+        uint8 *ubuf    = (uint8 *)A1(tf);
+        uint32 nsect   = A2(tf);
+        int    wr      = (int)A3(tf);
+        if (nsect == 0 || nsect > 8) { tf->eax = (uint32)-1; break; }
+        uint32 nbytes = nsect * 512;
+        if (!useraddr_ok((uint32)ubuf) ||
+            !useraddr_ok((uint32)ubuf + nbytes - 1)) {
+            tf->eax = (uint32)-1; break;
+        }
+        static uint8 dkbuf[4096];
+        for (uint32 i = 0; i < nsect; i++) {
+            if (wr) {
+                memmove(dkbuf, ubuf + i * 512, 512);
+                if (ide_raw_rw(lba + i, dkbuf, 1) < 0) {
+                    tf->eax = (uint32)-1; break;
+                }
+            } else {
+                if (ide_raw_rw(lba + i, dkbuf, 0) < 0) {
+                    tf->eax = (uint32)-1; break;
+                }
+                memmove(ubuf + i * 512, dkbuf, 512);
+            }
+        }
+        tf->eax = 0;
+        break;
+    }
+    case SYS_reclaimkimg: {
+        /* Free the preserved kernel ELF pages and return them to the
+           allocator. After this, readkimg() and sysinstall stop working. */
+        extern int kmem_reclaim_kimg(void);
+        int n = kmem_reclaim_kimg();
+        tf->eax = (uint32)n;
+        break;
+    }
+    case SYS_readkimg: {
+        /* Read from the raw kernel ELF preserved at physical 0x10000.
+           Only available when floppy-booted (ramdisk active). */
+        extern uint32 ramdisk_pa;
+        if (!ramdisk_pa) { tf->eax = (uint32)-1; break; }
+
+        uint8 *ubuf  = (uint8 *)A0(tf);
+        uint32 off   = A1(tf);
+        uint32 len   = A2(tf);
+        uint32 kimg_size = 640 * 512;  /* boot2.S loads 640 sectors */
+        if (off >= kimg_size || len > kimg_size - off) {
+            tf->eax = (uint32)-1; break;
+        }
+        if (!useraddr_ok((uint32)ubuf) ||
+            !useraddr_ok((uint32)ubuf + len - 1)) {
+            tf->eax = (uint32)-1; break;
+        }
+        uint8 *src = (uint8 *)P2V(0x10000 + off);
+        memmove(ubuf, src, len);
+        tf->eax = 0;
         break;
     }
     default:

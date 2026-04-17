@@ -134,5 +134,8 @@ struct trapframe {
 #define SYS_settty    59
 #define SYS_resolve   60
 #define SYS_read_nb   61
+#define SYS_diskrw    62
+#define SYS_readkimg  63
+#define SYS_reclaimkimg 64
 
 void trap(struct trapframe *tf);

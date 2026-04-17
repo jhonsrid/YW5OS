@@ -466,6 +466,12 @@ int main(int argc, char *argv[])
     mkfs_addfile(etcdir, "autoexec.txt", "etc/autoexec.txt");
     /* Add /etc/1st.md (welcome message) */
     mkfs_addfile(etcdir, "1st.md", "etc/1st.md");
+    /* Hard-disk boot payloads for sysinstall (tiny -- <2 KiB total) */
+    {
+        uint32 instdir = mkfs_mkdir(etcdir, "install");
+        mkfs_addfile(instdir, "boot1.bin", "boot/boot1.bin");
+        mkfs_addfile(instdir, "boot2.bin", "boot/boot2-disk.bin");
+    }
 
     /* Add README.md to root */
     mkfs_addfile(rootino, "README.md", "README.md");
