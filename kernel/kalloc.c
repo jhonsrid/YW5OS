@@ -106,14 +106,14 @@ void kinit(uint32 phys_top)
        area at 0xC0000..0xFFFFF is read-only; neither is usable.
 
        When booted from floppy, boot2.S loaded the raw kernel ELF
-       to physical 0x10000 (640 sectors = 320 KiB, ending at 0x60000).
-       Preserve that region so sysinstall can read it and write it
-       to the hard disk. */
+       to physical 0x10000 (256 sectors = 128 KiB, ending at 0x30000).
+       Preserve that region so setup can read it and write it to the
+       hard disk. */
     extern uint32 ramdisk_pa;
     for (uint32 a = (uint32)P2V(0x1000);
          a < (uint32)P2V(0xA0000);
          a += PAGE_SIZE) {
-        if (ramdisk_pa && V2P(a) >= 0x10000 && V2P(a) < 0x60000)
+        if (ramdisk_pa && V2P(a) >= 0x10000 && V2P(a) < 0x30000)
             continue;
         kfree((void *)a);
     }
@@ -148,7 +148,7 @@ int kmem_reclaim_kimg(void)
     kimg_reclaimed = 1;
     int n = 0;
     for (uint32 a = (uint32)P2V(0x10000);
-         a < (uint32)P2V(0x60000);
+         a < (uint32)P2V(0x30000);
          a += PAGE_SIZE) {
         kfree((void *)a);
         n++;

@@ -112,15 +112,15 @@ a20_done:
     /* If booting from floppy (DL < 0x80), load the kernel into memory
        at 0x10000 using BIOS int 13h before switching to protected mode.
        The ATA PIO code in bootmain only works for IDE hard disks.
-       We read 640 sectors (328KB) starting at LBA 64. */
+       We read 256 sectors (128KB) starting at LBA 64. */
     cmpb    $0x80, (boot_drive)
     jae     skip_floppy_load
 
-    /* Load kernel (sectors 64..703, 640 sectors, 320KB) to 0x10000.
+    /* Load kernel (sectors 64..319, 256 sectors, 128KB) to 0x10000.
        The filesystem stays on the floppy image but bootmain will
        copy it to extended memory after entering protected mode. */
     movw    $64, (fl_lba)
-    movw    $640, (fl_count)
+    movw    $256, (fl_count)
     movw    $0x1000, %ax
     movw    %ax, %es
     xorw    %bx, %bx

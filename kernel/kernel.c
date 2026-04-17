@@ -127,16 +127,18 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
         phys_top = ramdisk_pa;
 
     /* Sanity check: the kernel image (text+data+BSS) must fit in
-       physical RAM. If it doesn't, the BSS is backed by non-existent
-       memory and reads return garbage. */
+       physical RAM below the ramdisk (if any). */
     {
         extern char __end[];
         uint32 kern_phys_end = (uint32)__end - KERNBASE;
         if (kern_phys_end > phys_top) {
-            printf("FATAL: kernel needs 0x%x bytes but only 0x%x RAM available\n",
-                   kern_phys_end, phys_top);
-            printf("  Need at least %u KiB of RAM\n",
-                   (kern_phys_end + 1023) / 1024);
+            uint32 total_ram = (1024 + g_bootinfo.mem_upper_kb) * 1024u;
+            printf("FATAL: %u KiB RAM -- not enough\n", total_ram / 1024);
+            if (ramdisk_pa)
+                printf("  Floppy boot needs 4 MB minimum (kernel + RAM disk)\n");
+            else
+                printf("  Need at least %u KiB of RAM\n",
+                       (kern_phys_end + 1023) / 1024);
             for (;;) __asm__("hlt");
         }
     }

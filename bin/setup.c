@@ -39,7 +39,7 @@ struct superblock {
 #define DISK_SECTORS   83640
 #define BOOT2_LBA      1
 #define KERN_LBA       64
-#define KERN_SECTORS   640       /* what boot2.S loads from floppy */
+#define KERN_SECTORS   256       /* what boot2.S loads from floppy */
 #define FS_LBA         2048
 #define SECT_PER_BLK   (BSIZE / 512)
 

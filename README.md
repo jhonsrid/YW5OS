@@ -39,7 +39,7 @@ See docs directory for further documentation.
 - IBM VGA controller (or compatible)
 - Soundblaster 16 for sound
 - NE2000 or compatible for networking
-- 4MB minimum when using floppy image (loaded to ramdisk), 3MB minimum when using hard disk
+- 4MB minimum when using floppy image (loaded to ramdisk), 2MB minimum when using hard disk, (but 3MB more realistic)
 
 # Limitations
 

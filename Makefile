@@ -142,6 +142,7 @@ bin/_%: tests/%.o bin/entry.o bin/libc_syms.ld bin/user.ld
 
 kernel.elf: $(KOBJS) $(K)/kernel.ld
 	$(LD) $(LDFLAGS) -T $(K)/kernel.ld -o $@ $(KOBJS)
+	$(STRIP) $@
 
 # --- kernel-disk variant: same source, compiled with FS_LBA_OFFSET=2048 ---
 #

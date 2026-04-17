@@ -1304,7 +1304,7 @@ void syscall(struct trapframe *tf)
 
         /* Kernel image copy: 320 KiB if floppy-booted and not yet reclaimed */
         extern int kmem_kimg_present(void);
-        uint32 imgcopy = kmem_kimg_present() ? 640 * 512 : 0;
+        uint32 imgcopy = kmem_kimg_present() ? 256 * 512 : 0;
 
         uint32 user_total, nkstacks;
         proc_mem_usage(&user_total, &nkstacks);
@@ -1663,7 +1663,7 @@ fbmap_done:
         uint8 *ubuf  = (uint8 *)A0(tf);
         uint32 off   = A1(tf);
         uint32 len   = A2(tf);
-        uint32 kimg_size = 640 * 512;  /* boot2.S loads 640 sectors */
+        uint32 kimg_size = 256 * 512;  /* boot2.S loads 640 sectors */
         if (off >= kimg_size || len > kimg_size - off) {
             tf->eax = (uint32)-1; break;
         }
