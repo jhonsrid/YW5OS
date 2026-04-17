@@ -67,7 +67,7 @@ void kbd_init(void)
 
 /* Push an ANSI escape sequence (e.g. "\x1b[A" for up arrow) into
  * the console one byte at a time. The shell's readline() in
- * user/sh.c knows to parse these. */
+ * bin/sh.c knows to parse these. */
 static void push_escape(const char *seq)
 {
     while (*seq)

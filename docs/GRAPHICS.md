@@ -9,6 +9,6 @@ $ bounce     # Spinning antialiased red/white checkerboard ball
 
 The 256-colour palette is set up at `fbmap` time as a 3-3-2 RGB cube (3 bits R, 3 bits G, 2 bits B), so user code can pack a colour with `((r & 0xE0) | ((g & 0xE0) >> 3) | ((b & 0xC0) >> 6))` and write it directly to the framebuffer. `fbinfo()` returns resolution, pitch, and size.
 
-For tear-free animation, `fbpresent(src, x, y, w, h)` is an atomic syscall that waits for the next CRTC vretrace edge and blits a dirty rectangle from a user back-buffer to the LFB with interrupts off, so the timer can't preempt it mid-blit. See `user/bounce.c` for an example using a 60 fps frame pacer + dirty bbox.
+For tear-free animation, `fbpresent(src, x, y, w, h)` is an atomic syscall that waits for the next CRTC vretrace edge and blits a dirty rectangle from a user back-buffer to the LFB with interrupts off, so the timer can't preempt it mid-blit. See `bin/bounce.c` for an example using a 60 fps frame pacer + dirty bbox.
 
 `fbmap` is single-owner -- the first process to call it owns the card; `proc_release_fb` drops it back to text mode 3 on exit so the kernel console reappears. Mode 13h has only 64 KiB of VRAM (chain-4 linear), so there's no hardware page flipping; the back-buffer + dirty-rect present model substitutes for it.

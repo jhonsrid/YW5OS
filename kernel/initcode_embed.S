@@ -7,5 +7,5 @@
 .globl initcode_end
 
 initcode:
-    .incbin "user/initcode.bin"
+    .incbin "bin/initcode.bin"
 initcode_end:

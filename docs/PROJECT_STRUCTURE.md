@@ -2,13 +2,13 @@
 
 ```
 yw5os/
-  kernel/           Kernel source and headers
+  kernel/            Kernel source and headers
     include/         Kernel headers (types.h, fs.h, proc.h, elf.h, ...)
     kernel.c         Entry point
     boot.S           i386 startup assembly (multiboot1 entry)
     vectors.S        IDT vector stubs (CPU exceptions, IRQs, syscall)
     ...
-  user/              User-space programs and library
+  bin/               User-space programs and library
     ulib.h           User C library header
     ulib.c           User C library
     stdio.c          FILE* buffered I/O layer

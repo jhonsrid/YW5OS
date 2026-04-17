@@ -7,7 +7,7 @@
 #define KLOG_MSG_MAX  112
 
 /* On-disk-stable layout: user space reads these via SYS_klog_dump,
- * so the kernel and user/ulib.h definitions must match exactly. */
+ * so the kernel and bin/ulib.h definitions must match exactly. */
 struct klog_entry {
     uint32 epoch;                 /* gettime() at the moment of logging */
     uint32 seq;                   /* monotonically increasing            */

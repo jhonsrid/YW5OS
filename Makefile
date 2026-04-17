@@ -38,36 +38,36 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
 USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
               -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
               -mno-sse -mno-mmx -mno-sse2 -mno-80387 \
-              -Wall -Wextra -Wno-unused-parameter -O2 -g -Iuser
+              -Wall -Wextra -Wno-unused-parameter -O2 -g -Ibin
 
-USER_COMMON = user/entry.o user/usys.o user/ulib.o user/stdio.o user/setjmp.o
+USER_COMMON = bin/entry.o bin/usys.o bin/ulib.o bin/stdio.o bin/setjmp.o
 
 # Shared library: same objects minus entry.o (which stays per-binary).
-LIBC_OBJS = user/usys.o user/ulib.o user/stdio.o user/setjmp.o user/tui.o user/http.o
+LIBC_OBJS = bin/usys.o bin/ulib.o bin/stdio.o bin/setjmp.o bin/tui.o bin/http.o
 
-USER_PROGS  = user/_init user/_sh user/_echo user/_cat user/_ls \
-              user/_cp user/_mv user/_df user/_du user/_mem \
-              user/_mkdir user/_rm user/_wc user/_pwd user/_sleep \
-              user/_chmod user/_more user/_date user/_clear \
-              user/_beep user/_play user/_vgmplay \
-              user/_stress user/_bench \
-              user/_tcpc user/_tcptest user/_ping user/_telnetd user/_yget \
-              user/_ps user/_top user/_time user/_dmesg user/_charset \
-              user/_edit \
-              user/_gfxtest user/_bounce \
-              user/_shutdown user/_runtests user/_setup \
-              user/_reclaim
+USER_PROGS  = bin/_init bin/_sh bin/_echo bin/_cat bin/_ls \
+              bin/_cp bin/_mv bin/_df bin/_du bin/_mem \
+              bin/_mkdir bin/_rm bin/_wc bin/_pwd bin/_sleep \
+              bin/_chmod bin/_more bin/_date bin/_clear \
+              bin/_beep bin/_play bin/_vgmplay \
+              bin/_stress bin/_bench \
+              bin/_tcpc bin/_tcptest bin/_ping bin/_telnetd bin/_yget \
+              bin/_ps bin/_top bin/_time bin/_dmesg bin/_charset \
+              bin/_edit \
+              bin/_gfxtest bin/_bounce \
+              bin/_shutdown bin/_runtests bin/_setup \
+              bin/_reclaim
 
 all: disk.img floppy.img
 	@rm -f kernel.elf fs.img fs-floppy.img
 
 # --- Shared user library ---
 
-user/libc.so: $(LIBC_OBJS) user/libc.ld
-	$(LD) $(LDFLAGS) -T user/libc.ld -o $@ $(LIBC_OBJS)
+bin/libc.so: $(LIBC_OBJS) bin/libc.ld
+	$(LD) $(LDFLAGS) -T bin/libc.ld -o $@ $(LIBC_OBJS)
 
 # Extract symbol addresses BEFORE stripping, then strip.
-user/libc_syms.ld: user/libc.so
+bin/libc_syms.ld: bin/libc.so
 	@echo "/* Auto-generated from libc.so -- do not edit */" > $@
 	$(LLVM_BIN)/llvm-nm $< | awk '/^[0-9a-f]+ [A-Za-z] / { print $$3 " = 0x" $$1 ";" }' >> $@
 	$(STRIP) $<
@@ -77,7 +77,7 @@ user/libc_syms.ld: user/libc.so
 mkfs: mkfs.c
 	cc -Wall -Wextra -O2 -o $@ $<
 
-fs.img: mkfs $(USER_PROGS) user/libc.so boot/boot1.bin boot/boot2-disk.bin
+fs.img: mkfs $(USER_PROGS) bin/libc.so boot/boot1.bin boot/boot2-disk.bin
 	./mkfs $@ 10192 $(USER_PROGS)
 
 # --- Build rules ---
@@ -90,54 +90,54 @@ $(K)/%.o: $(K)/%.c
 
 # --- initcode (user-mode bootstrap embedded into the kernel) ---
 
-user/initcode.o: user/initcode.S
+bin/initcode.o: bin/initcode.S
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-user/initcode.elf: user/initcode.o user/initcode.ld
-	$(LD) $(LDFLAGS) -T user/initcode.ld -o $@ user/initcode.o
+bin/initcode.elf: bin/initcode.o bin/initcode.ld
+	$(LD) $(LDFLAGS) -T bin/initcode.ld -o $@ bin/initcode.o
 
-user/initcode.bin: user/initcode.elf
+bin/initcode.bin: bin/initcode.elf
 	$(OBJCOPY) -O binary $< $@
 
-$(K)/initcode_embed.o: $(K)/initcode_embed.S user/initcode.bin
+$(K)/initcode_embed.o: $(K)/initcode_embed.S bin/initcode.bin
 	$(CC) $(ASFLAGS) -c $< -o $@
 
 # --- User-mode programs ---
 
-user/entry.o: user/entry.S
+bin/entry.o: bin/entry.S
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-user/usys.o: user/usys.S
+bin/usys.o: bin/usys.S
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-user/setjmp.o: user/setjmp.S
+bin/setjmp.o: bin/setjmp.S
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-user/tui.o: user/tui.c user/tui.h user/ulib.h
+bin/tui.o: bin/tui.c bin/tui.h bin/ulib.h
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/%.o: user/%.c user/ulib.h
+bin/%.o: bin/%.c bin/ulib.h
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/_%: user/%.o user/entry.o user/libc_syms.ld user/user.ld
-	$(LD) $(LDFLAGS) -T user/user.ld -T user/libc_syms.ld -o $@ user/entry.o $<
+bin/_%: bin/%.o bin/entry.o bin/libc_syms.ld bin/user.ld
+	$(LD) $(LDFLAGS) -T bin/user.ld -T bin/libc_syms.ld -o $@ bin/entry.o $<
 	$(STRIP) $@
 
-user/_%: user/%cmd.o user/entry.o user/libc_syms.ld user/user.ld
-	$(LD) $(LDFLAGS) -T user/user.ld -T user/libc_syms.ld -o $@ user/entry.o $<
+bin/_%: bin/%cmd.o bin/entry.o bin/libc_syms.ld bin/user.ld
+	$(LD) $(LDFLAGS) -T bin/user.ld -T bin/libc_syms.ld -o $@ bin/entry.o $<
 	$(STRIP) $@
 
-user/_bounce: user/bounce.o user/entry.o user/libc_syms.ld user/user.ld
-	$(LD) $(LDFLAGS) -T user/user.ld -T user/libc_syms.ld -o $@ user/entry.o user/bounce.o
+bin/_bounce: bin/bounce.o bin/entry.o bin/libc_syms.ld bin/user.ld
+	$(LD) $(LDFLAGS) -T bin/user.ld -T bin/libc_syms.ld -o $@ bin/entry.o bin/bounce.o
 	$(STRIP) $@
 
-# --- Test programs (source in tests/, binaries in user/) ---
+# --- Test programs (source in tests/, binaries in bin/) ---
 
-tests/%.o: tests/%.c user/ulib.h
+tests/%.o: tests/%.c bin/ulib.h
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-user/_%: tests/%.o user/entry.o user/libc_syms.ld user/user.ld
-	$(LD) $(LDFLAGS) -T user/user.ld -T user/libc_syms.ld -o $@ user/entry.o $<
+bin/_%: tests/%.o bin/entry.o bin/libc_syms.ld bin/user.ld
+	$(LD) $(LDFLAGS) -T bin/user.ld -T bin/libc_syms.ld -o $@ bin/entry.o $<
 	$(STRIP) $@
 
 kernel.elf: $(KOBJS) $(K)/kernel.ld
@@ -253,7 +253,7 @@ $(BOOT)/boot1-floppy.bin: $(BOOT)/boot1-floppy.o
 	printf '\x55\xAA' | dd of=$@ bs=1 seek=510 count=2 conv=notrunc status=none; \
 	rm -f $@.tmp
 
-fs-floppy.img: mkfs $(USER_PROGS) user/libc.so boot/boot1.bin boot/boot2-disk.bin
+fs-floppy.img: mkfs $(USER_PROGS) bin/libc.so boot/boot1.bin boot/boot2-disk.bin
 	./mkfs $@ $(FLOPPY_FSBLOCKS) $(USER_PROGS)
 
 floppy.img: $(BOOT)/boot1-floppy.bin $(BOOT)/boot2-floppy.bin kernel.elf fs-floppy.img
@@ -302,8 +302,8 @@ clean:
 	rm -f $(K)/*.o kernel.elf
 	rm -f $(BOOT)/*.o $(BOOT)/*.elf $(BOOT)/*.bin
 	rm -f disk.img floppy.img fs-floppy.img
-	rm -f user/*.o user/*.elf user/*.bin user/libc.so user/libc_syms.ld
-	rm -f $(wildcard user/_*)
+	rm -f bin/*.o bin/*.elf bin/*.bin bin/libc.so bin/libc_syms.ld
+	rm -f $(wildcard bin/_*)
 	rm -f tests/*.o
 	rm -f mkfs fs.img
 

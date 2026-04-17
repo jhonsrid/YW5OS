@@ -7,7 +7,7 @@
  * once a process has called sys_fbmap. Returns -1 with the struct
  * zeroed if no graphics mode is active.
  *
- * Mirrored in user/ulib.h for user-space access (kept in sync by
+ * Mirrored in bin/ulib.h for user-space access (kept in sync by
  * convention since user programs don't include kernel headers).
  */
 

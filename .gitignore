@@ -2,12 +2,10 @@
 *.o
 *.elf
 *.img
-user/_*
+*.so
+bin/_*
 mkfs
-tcc/
-tcc_build/
 .DS_Store
 MOUNT/
 media/
-*.so
 

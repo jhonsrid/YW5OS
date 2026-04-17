@@ -10,7 +10,7 @@ struct inode;
 #define NPROC      16
 #define KSTACKSIZE 4096
 
-/* User virtual address space base -- must match user/user.ld */
+/* User virtual address space base -- must match bin/user.ld */
 #define USER_BASE  0x00400000u
 
 enum procstate { UNUSED, EMBRYO, RUNNABLE, RUNNING, SLEEPING, ZOMBIE };
@@ -105,7 +105,7 @@ void  proc_release_fb(struct proc *p);
 void  proc_mem_usage(uint32 *out_user, uint32 *out_nkstacks);
 
 /* Snapshot for sys_ps. Layout must match the user-side struct ps_entry
- * in user/ulib.h. */
+ * in bin/ulib.h. */
 struct ps_entry {
     int    pid;
     int    ppid;

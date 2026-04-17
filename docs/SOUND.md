@@ -18,6 +18,6 @@ write(fd, samples, sizeof(samples));
 close(fd);
 ```
 
-The kernel driver feeds an 8 KiB DMA double-buffer from a 64 KiB ring buffer; the SB16 raises IRQ5 at each half-buffer boundary and the handler refills the just-played half. See `user/beep.c` for tone generation and `user/play.c` for WAV file playback.
+The kernel driver feeds an 8 KiB DMA double-buffer from a 64 KiB ring buffer; the SB16 raises IRQ5 at each half-buffer boundary and the handler refills the just-played half. See `bin/beep.c` for tone generation and `bin/play.c` for WAV file playback.
 
 OPL2/OPL3 is also supported via normal ports.

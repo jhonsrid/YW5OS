@@ -487,7 +487,7 @@ int main(int argc, char *argv[])
     /* Create /lib with shared library */
     printf("mkfs: creating /lib\n");
     uint32 libdir = mkfs_mkdir(rootino, "lib");
-    mkfs_addfile(libdir, "libc.so", "user/libc.so");
+    mkfs_addfile(libdir, "libc.so", "bin/libc.so");
 
     printf("mkfs: creating /tests\n");
     uint32 testdir = mkfs_mkdir(rootino, "tests");
@@ -495,7 +495,7 @@ int main(int argc, char *argv[])
 
     printf("mkfs: creating /docs\n");
     uint32 docdir = mkfs_mkdir(rootino, "docs");
-    mkfs_adddir(docdir, "DOCUMENTATION");
+    mkfs_adddir(docdir, "docs");
 
 
     /* Write bitmap */

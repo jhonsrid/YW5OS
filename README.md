@@ -2,7 +2,7 @@
 
 The year is 1994, you have a PC powered by an 486DX2-66, (who will ever need a Pentium!), a soundblaster 16, VGA, 4MB of memory and don't like MSDOS. Well, how about trying a UNIX-like OS inspired by XV6 instead? YW5OS is exactly that, an OS written from scratch (mostly by claude code) that is inspired by XV6, runs on i486+ (QEMU or 86Box for instance) as long as you have 3MB+ memory, and supports VGA and Soundblaster 16.
 
-See DOCUMENTATION directory for further documentation.
+See docs directory for further documentation.
 
 # Features
 

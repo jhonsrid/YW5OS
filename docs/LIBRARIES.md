@@ -10,9 +10,9 @@ This reduces `/bin` from ~3 MiB to ~700 KiB on disk, and in RAM the library code
 
 ### Build time
 
-1. The library objects (`ulib.o`, `stdio.o`, `usys.o`, `setjmp.o`) are linked into `user/libc.so` at fixed VA `0x00300000` using `user/libc.ld`.
+1. The library objects (`ulib.o`, `stdio.o`, `usys.o`, `setjmp.o`) are linked into `bin/libc.so` at fixed VA `0x00300000` using `bin/libc.ld`.
 
-2. `llvm-nm` extracts every symbol address from the library and writes them into `user/libc_syms.ld`:
+2. `llvm-nm` extracts every symbol address from the library and writes them into `bin/libc_syms.ld`:
    ```
    printf = 0x003004a2;
    malloc = 0x00300812;
@@ -66,7 +66,7 @@ A trivial program like `echo` goes from ~16 KiB of text to ~186 bytes.
 
 ## Adding new library functions
 
-1. Add the function to `user/ulib.c` (or `stdio.c`, `usys.S`, etc.) and declare it in `user/ulib.h`
+1. Add the function to `bin/ulib.c` (or `stdio.c`, `usys.S`, etc.) and declare it in `bin/ulib.h`
 2. Rebuild -- `make` regenerates `libc.so` and `libc_syms.ld` automatically
 3. All programs pick up the new symbol on their next link
 
@@ -84,8 +84,8 @@ The symbol table is regenerated from scratch on every build, so there's no manua
 
 | File | Purpose |
 |---|---|
-| `user/libc.ld` | Linker script placing the library at VA 0x300000 |
-| `user/libc.so` | Built shared library ELF (generated) |
-| `user/libc_syms.ld` | Symbol address definitions (generated) |
+| `bin/libc.ld` | Linker script placing the library at VA 0x300000 |
+| `bin/libc.so` | Built shared library ELF (generated) |
+| `bin/libc_syms.ld` | Symbol address definitions (generated) |
 | `kernel/shlib.c` | Kernel loader: reads ELF, caches text pages, maps per-process |
 | `kernel/vm.c` | `is_kalloc_pa` skips shared text pages so freevm doesn't free them |
