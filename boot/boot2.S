@@ -155,6 +155,18 @@ fl_loop:
     xorw    %bx, %bx
 1:  incw    (fl_lba)
     decw    (fl_count)
+    /* Print a dot every 18 sectors (one track) as progress */
+    decb    (fl_dot_ctr)
+    jnz     fl_loop
+    movb    $18, (fl_dot_ctr)
+    pushw   %es
+    pushw   %bx
+    movb    $0x0E, %ah
+    movb    $'.', %al
+    movw    $0x0007, %bx
+    int     $0x10
+    popw    %bx
+    popw    %es
     jmp     fl_loop
 
 fl_err:
@@ -245,6 +257,14 @@ fl_pm_back:
     addl    $512, (fl_ext_dst)
     incw    (fl_lba)
     decw    (fl_count)
+    /* Print a dot every 18 sectors */
+    decb    (fl_dot_ctr)
+    jnz     fl_fs_loop
+    movb    $18, (fl_dot_ctr)
+    movb    $0x0E, %ah
+    movb    $'.', %al
+    movw    $0x0007, %bx
+    int     $0x10
     jmp     fl_fs_loop
 
 fl_fs_err:
@@ -334,4 +354,6 @@ fl_count:
     .word   0
 fl_ext_dst:
     .long   0
+fl_dot_ctr:
+    .byte   18
 

@@ -19,6 +19,39 @@ typedef __builtin_va_list va_list;
 
 extern void vga_text_putc(int c);   /* vga_text.c */
 
+/* COM1 serial output for debug (QEMU -serial stdio) */
+static inline uint8 ser_inb(uint16 port)
+{
+    uint8 v;
+    __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port));
+    return v;
+}
+static inline void ser_outb(uint16 port, uint8 v)
+{
+    __asm__ volatile("outb %0, %1" : : "a"(v), "Nd"(port));
+}
+static int serial_ok;
+static void serial_init(void)
+{
+    ser_outb(0x3F9, 0x00);   /* disable interrupts */
+    ser_outb(0x3FB, 0x80);   /* DLAB on */
+    ser_outb(0x3F8, 0x01);   /* 115200 baud (divisor 1) */
+    ser_outb(0x3F9, 0x00);
+    ser_outb(0x3FB, 0x03);   /* 8N1 */
+    ser_outb(0x3FC, 0x03);   /* DTR + RTS */
+    serial_ok = 1;
+}
+static void serial_putc(int c)
+{
+    if (!serial_ok) serial_init();
+    if (c == '\n') {
+        while (!(ser_inb(0x3FD) & 0x20)) ;
+        ser_outb(0x3F8, '\r');
+    }
+    while (!(ser_inb(0x3FD) & 0x20)) ;
+    ser_outb(0x3F8, (uint8)c);
+}
+
 struct fmtsink {
     void (*putc)(struct fmtsink *, int);
     char *buf;
@@ -30,6 +63,7 @@ static void cons_putc(struct fmtsink *s, int c)
 {
     (void)s;
     vga_text_putc(c);
+    serial_putc(c);
 }
 
 static void buf_putc(struct fmtsink *s, int c)

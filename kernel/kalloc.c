@@ -134,10 +134,10 @@ void kinit(uint32 phys_top)
            total_phys / 1024);
 }
 
-/* Reclaim the kernel ELF image preserved at 0x10000-0x5FFFF.
- * Called once after sysinstall is done (or by the reclaim command
- * when using the floppy as a live system). Returns the number of
- * pages freed, or 0 if already reclaimed. */
+/* Reclaim the kernel ELF image preserved at 0x10000-0x2FFFF (128 KiB).
+ * Called once after setup is done (or by the reclaim command when
+ * using the floppy as a live system). Returns the number of pages
+ * freed, or 0 if already reclaimed. */
 static int kimg_reclaimed;
 
 int kmem_reclaim_kimg(void)
