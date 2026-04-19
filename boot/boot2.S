@@ -158,7 +158,7 @@ fl_loop:
     /* Print a dot every 18 sectors (one track) as progress */
     decb    (fl_dot_ctr)
     jnz     fl_loop
-    movb    $18, (fl_dot_ctr)
+    movb    $36, (fl_dot_ctr)
     pushw   %es
     pushw   %bx
     movb    $0x0E, %ah
@@ -169,6 +169,17 @@ fl_loop:
     popw    %es
     jmp     fl_loop
 
+fl_puts:
+    lodsb
+    testb   %al, %al
+    jz      fl_puts_done
+    movb    $0x0E, %ah
+    movw    $0x0007, %bx
+    int     $0x10
+    jmp     fl_puts
+fl_puts_done:
+    ret
+
 fl_err:
     movw    $0xB800, %ax
     movw    %ax, %es
@@ -177,6 +188,10 @@ fl_err:
     jmp     1b
 
 fl_done:
+    /* Print filesystem loading message */
+    movw    $fl_fs_msg, %si
+    call    fl_puts
+
     /* Load filesystem (sectors 768..2879, 1056 KiB) into extended
        memory at physical 0x500000.  For each sector we read it to
        a low-memory buffer via BIOS int 13h, then briefly enter
@@ -186,6 +201,7 @@ fl_done:
 
     movw    $768, (fl_lba)
     movw    $2112, (fl_count)
+    movb    $36, (fl_dot_ctr)
 
     /* Place ramdisk at top of physical RAM, page-aligned. */
     movl    (bios_mem_upper), %eax
@@ -260,7 +276,7 @@ fl_pm_back:
     /* Print a dot every 18 sectors */
     decb    (fl_dot_ctr)
     jnz     fl_fs_loop
-    movb    $18, (fl_dot_ctr)
+    movb    $36, (fl_dot_ctr)
     movb    $0x0E, %ah
     movb    $'.', %al
     movw    $0x0007, %bx
@@ -355,5 +371,7 @@ fl_count:
 fl_ext_dst:
     .long   0
 fl_dot_ctr:
-    .byte   18
+    .byte   36
+fl_fs_msg:
+    .asciz  "\r\nLoading yw5os filesystem...\r\n"
 

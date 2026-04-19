@@ -26,8 +26,8 @@ int main(int argc, char **argv)
     unsigned int kb_used  = kb_total - kb_free;
     unsigned int pct_used = kb_total ? (kb_used * 100 + kb_total / 2) / kb_total : 0;
 
-    printf("Filesystem    1K-blocks      Used  Available  Use%%  IFree/ITotal\n");
-    printf("/                 %6u    %6u     %6u   %3u%%   %u/%u\n",
+    printf("Filesystem  1K-blocks   Used   Avail  Use%%  IFree/ITotal\n");
+    printf("/           %9u %6u %7u  %3u%%  %u/%u\n",
            kb_total, kb_used, kb_free, pct_used, st.ifree, st.inodes);
 
     return 0;

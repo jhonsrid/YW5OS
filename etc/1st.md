@@ -1,9 +1,10 @@
 Welcome to yw5os/i386
 
-Commands: ls, cat, cp, mv, rm, mkdir, pwd, cd, echo, wc, more, chmod,
-          sleep, du, df, mem, ps, top, time, date, dmesg, clear, edit,
-          ping, yget, tcpc, telnetd, charset, bench, stress, runtests,
-          bounce, gfxtest, beep, play, vgmplay, shutdown
+Commands: beep, bench, bounce, cat, cd, charset, chmod, clear, cp,
+          date, df, dmesg, du, echo, edit, gfxtest, ls, mem, mkdir,
+          more, mv, ping, play, ps, pwd, rm, runtests, shutdown,
+          sleep, stress, tcpc, tcptest, telnetd, time, top, vgmplay,
+          wc, yget
 
 Install:  setup              (install yw5os to IDE hard disk from floppy)
           reclaim            (free kernel image copy for live floppy use)

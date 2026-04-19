@@ -173,4 +173,4 @@ cur_lba:    .word   0
 remaining:  .word   0
 buf_ptr:    .word   0
 retries:    .byte   0
-msg:        .asciz  "Loading yw5os...\r\n"
+msg:        .asciz  "Loading yw5os kernel...\r\n"
