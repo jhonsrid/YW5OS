@@ -336,33 +336,49 @@ void aes128_encrypt(const aes128_ctx *ctx, const uint8 in[16], uint8 out[16])
 
 /* ---- GHASH: GF(2^128) multiplication ---- */
 
-/* Multiply two 128-bit values in GF(2^128) with the
-   reduction polynomial x^128 + x^7 + x^2 + x + 1. */
-static void ghash_mult(const uint8 x[16], const uint8 y[16], uint8 out[16])
+/* Multiply x * H in GF(2^128). Uses 32-bit words for the shift/XOR
+   operations (4x fewer ops than byte-by-byte on i386). */
+static uint8 ghash_h[16];  /* hash key H, set by ghash_setup */
+
+static void ghash_setup(const uint8 h[16])
 {
-    uint8 v[16], z[16];
-    memcpy(v, y, 16);
-    memset(z, 0, 16);
+    memcpy(ghash_h, h, 16);
+}
+
+static void ghash_mult(const uint8 x[16], uint8 out[16])
+{
+    uint32 z[4] = {0, 0, 0, 0};
+    uint32 v[4];
+
+    /* Load H as big-endian 32-bit words */
+    for (int i = 0; i < 4; i++)
+        v[i] = ((uint32)ghash_h[i*4] << 24) | ((uint32)ghash_h[i*4+1] << 16) |
+               ((uint32)ghash_h[i*4+2] << 8) | ghash_h[i*4+3];
 
     for (int i = 0; i < 128; i++) {
         if (x[i / 8] & (0x80 >> (i & 7))) {
-            for (int j = 0; j < 16; j++)
-                z[j] ^= v[j];
+            z[0] ^= v[0]; z[1] ^= v[1];
+            z[2] ^= v[2]; z[3] ^= v[3];
         }
-        /* v = v >> 1 in GF(2^128) */
-        int carry = v[15] & 1;
-        for (int j = 15; j > 0; j--)
-            v[j] = (v[j] >> 1) | (v[j-1] << 7);
+        /* v >>= 1 with GF(2^128) reduction */
+        uint32 carry = v[3] & 1;
+        v[3] = (v[3] >> 1) | (v[2] << 31);
+        v[2] = (v[2] >> 1) | (v[1] << 31);
+        v[1] = (v[1] >> 1) | (v[0] << 31);
         v[0] >>= 1;
         if (carry)
-            v[0] ^= 0xE1;  /* reduction: x^127 → x^7+x^2+x+1 */
+            v[0] ^= 0xE1000000;
     }
-    memcpy(out, z, 16);
+
+    /* Store result as big-endian bytes */
+    for (int i = 0; i < 4; i++) {
+        out[i*4]   = z[i] >> 24; out[i*4+1] = z[i] >> 16;
+        out[i*4+2] = z[i] >> 8;  out[i*4+3] = z[i];
+    }
 }
 
-/* Process AAD and ciphertext through GHASH */
-static void ghash(const uint8 h[16],
-                  const void *aad, uint32 aadlen,
+/* Process AAD and ciphertext through GHASH (uses precomputed table) */
+static void ghash(const void *aad, uint32 aadlen,
                   const void *ct, uint32 ctlen,
                   uint8 out[16])
 {
@@ -377,7 +393,7 @@ static void ghash(const uint8 h[16],
         memset(blk, 0, 16);
         memcpy(blk, p, take);
         for (int i = 0; i < 16; i++) x[i] ^= blk[i];
-        ghash_mult(x, h, x);
+        ghash_mult(x, x);
         p += take; rem -= take;
     }
 
@@ -389,7 +405,7 @@ static void ghash(const uint8 h[16],
         memset(blk, 0, 16);
         memcpy(blk, p, take);
         for (int i = 0; i < 16; i++) x[i] ^= blk[i];
-        ghash_mult(x, h, x);
+        ghash_mult(x, x);
         p += take; rem -= take;
     }
 
@@ -401,7 +417,7 @@ static void ghash(const uint8 h[16],
     blk[12] = ct_bits >> 24; blk[13] = ct_bits >> 16;
     blk[14] = ct_bits >> 8;  blk[15] = ct_bits;
     for (int i = 0; i < 16; i++) x[i] ^= blk[i];
-    ghash_mult(x, h, x);
+    ghash_mult(x, x);
 
     memcpy(out, x, 16);
 }
@@ -438,17 +454,18 @@ int aes128_gcm_encrypt(const uint8 key[16], const uint8 iv[12],
     aes128_ctx ctx;
     aes128_init(&ctx, key);
 
-    /* H = AES(K, 0^128) */
+    /* H = AES(K, 0^128), build GHASH table */
     uint8 h[16], zeros[16];
     memset(zeros, 0, 16);
     aes128_encrypt(&ctx, zeros, h);
+    ghash_setup(h);
 
     /* Encrypt plaintext with CTR starting at counter=2 */
     aes_ctr(&ctx, iv, 2, (const uint8 *)plaintext, ciphertext, ptlen);
 
     /* GHASH over AAD and ciphertext */
     uint8 s[16];
-    ghash(h, aad, aadlen, ciphertext, ptlen, s);
+    ghash(aad, aadlen, ciphertext, ptlen, s);
 
     /* Tag = GHASH XOR AES(K, J0) where J0 = IV || 0x00000001 */
     uint8 j0_enc[16];
@@ -473,10 +490,11 @@ int aes128_gcm_decrypt(const uint8 key[16], const uint8 iv[12],
     uint8 h[16], zeros[16];
     memset(zeros, 0, 16);
     aes128_encrypt(&ctx, zeros, h);
+    ghash_setup(h);
 
     /* Verify tag first */
     uint8 s[16];
-    ghash(h, aad, aadlen, ciphertext, ctlen, s);
+    ghash(aad, aadlen, ciphertext, ctlen, s);
 
     uint8 j0_enc[16], j0[16];
     memcpy(j0, iv, 12);
@@ -544,13 +562,24 @@ static void gf_Z(gf o, const gf a, const gf b)
     for (i = 0; i < 16; i++) o[i] = a[i] - b[i];
 }
 
+/* 32x32->64 signed multiply using native i386 imull.
+   The compiler's a[i]*b[j] (int64*int64) calls __muldi3 even
+   though the values fit in 32 bits. This inline asm uses a
+   single imull instruction instead. */
+static inline int64 mul32x32(int32 a, int32 b)
+{
+    int32 lo, hi;
+    __asm__("imull %3" : "=a"(lo), "=d"(hi) : "a"(a), "r"(b));
+    return ((int64)(uint32)lo) | ((int64)hi << 32);
+}
+
 static void gf_M(gf o, const gf a, const gf b)
 {
     int64 i, j, t[31];
     for (i = 0; i < 31; i++) t[i] = 0;
     for (i = 0; i < 16; i++)
         for (j = 0; j < 16; j++)
-            t[i + j] += a[i] * b[j];
+            t[i + j] += mul32x32((int32)a[i], (int32)b[j]);
     for (i = 0; i < 15; i++)
         t[i] += 38 * t[i + 16];
     for (i = 0; i < 16; i++) o[i] = t[i];

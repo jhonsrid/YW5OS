@@ -10,6 +10,8 @@
 #include "tls.h"
 #include "crypto.h"
 
+int tls_debug;
+
 /* ---- Constants ---- */
 
 #define TLS_VERSION_12    0x0303   /* outer record version (compatibility) */
@@ -403,12 +405,16 @@ tls_conn_t *tls_connect(int sockfd, const char *hostname)
     uint8 privkey[32], pubkey[32];
     /* Simple RNG from uptime -- NOT cryptographically secure, but
        sufficient for a hobby OS. Real implementation needs /dev/urandom. */
-    uint32 seed = uptime_us() ^ (getpid() << 16);
+    uint32 t0 = uptime_us(), t1;
+    uint32 seed = t0 ^ (getpid() << 16);
     for (int i = 0; i < 32; i++) {
         seed = seed * 1103515245 + 12345;
         privkey[i] = (seed >> 16) & 0xFF;
     }
     x25519_base(pubkey, privkey);
+    t1 = uptime_us();
+    if (tls_debug) printf("  tls: x25519 keygen: %u ms\n", (t1-t0)/1000);
+    t0 = t1;
 
     /* ClientHello random */
     uint8 client_random[32];
@@ -424,11 +430,8 @@ tls_conn_t *tls_connect(int sockfd, const char *hostname)
     sha256_init(&t->transcript);
     sha256_update(&t->transcript, ch_msg, ch_len);
 
-    /* Send ClientHello */
-    if (send_record(t, CT_HANDSHAKE, ch_msg, ch_len) < 0) {
-        printf("tls: send ClientHello failed\n");
+    if (send_record(t, CT_HANDSHAKE, ch_msg, ch_len) < 0)
         goto fail;
-    }
 
     /* Receive ServerHello -- use t->rbuf (in the malloc'd struct) */
     uint8 *recbuf = t->rbuf;
@@ -437,6 +440,9 @@ tls_conn_t *tls_connect(int sockfd, const char *hostname)
     if (rtype == CT_ALERT || rtype != CT_HANDSHAKE ||
         reclen < 4 || recbuf[0] != HT_SERVER_HELLO)
         goto fail;
+    t1 = uptime_us();
+    if (tls_debug) printf("  tls: ServerHello recv: %u ms\n", (t1-t0)/1000);
+    t0 = t1;
 
     sha256_update(&t->transcript, recbuf, reclen);
 
@@ -447,6 +453,9 @@ tls_conn_t *tls_connect(int sockfd, const char *hostname)
     /* Compute shared secret via X25519 */
     uint8 shared_secret[32];
     x25519(shared_secret, privkey, server_pubkey);
+    t1 = uptime_us();
+    if (tls_debug) printf("  tls: x25519 shared secret: %u ms\n", (t1-t0)/1000);
+    t0 = t1;
 
     /* Key schedule: derive handshake keys */
     uint8 early_secret[32], derived[32], hs_secret[32];
@@ -465,6 +474,10 @@ tls_conn_t *tls_connect(int sockfd, const char *hostname)
 
     /* Handshake Secret = HKDF-Extract(Derived, shared_secret) */
     hkdf_extract(derived, 32, shared_secret, 32, hs_secret);
+
+    t1 = uptime_us();
+    if (tls_debug) printf("  tls: key schedule: %u ms\n", (t1-t0)/1000);
+    t0 = t1;
 
     /* Derive client/server handshake traffic secrets */
     uint8 c_hs_secret[32], s_hs_secret[32];
@@ -491,6 +504,10 @@ tls_conn_t *tls_connect(int sockfd, const char *hostname)
     if (rtype == CT_CHANGE_CIPHER) {
         rtype = recv_record(t, recbuf, &reclen);
     }
+
+    t1 = uptime_us();
+    if (tls_debug) printf("  tls: handshake key derivation: %u ms\n", (t1-t0)/1000);
+    t0 = t1;
 
     /* Process encrypted handshake records until we get Finished */
     int got_finished = 0;
@@ -543,6 +560,10 @@ tls_conn_t *tls_connect(int sockfd, const char *hostname)
             rtype = recv_record(t, recbuf, &reclen);
         }
     }
+
+    t1 = uptime_us();
+    if (tls_debug) printf("  tls: encrypted handshake: %u ms\n", (t1-t0)/1000);
+    t0 = t1;
 
     /* Derive application traffic keys BEFORE sending client Finished.
        RFC 8446 Section 7.1: the transcript for app keys includes
@@ -623,6 +644,9 @@ tls_conn_t *tls_connect(int sockfd, const char *hostname)
         t->server_seq = 0;
     }
 
+    t1 = uptime_us();
+    if (tls_debug) printf("  tls: app key derivation + client Finished: %u ms\n", (t1-t0)/1000);
+
     t->state = 1;
     return t;
 
@@ -649,7 +673,10 @@ int tls_read(tls_conn_t *t, void *buf, int len)
     /* Read next record */
     uint8 *recbuf = tls_scratch2;
     int reclen;
+    uint32 rd0 = uptime_us();
     int rtype = recv_record(t, recbuf, &reclen);
+    uint32 rd1 = uptime_us();
+    if (tls_debug) printf("  tls_read: recv %u ms type=%d len=%d\n", (rd1-rd0)/1000, rtype, reclen);
     if (rtype < 0) return -1;
 
     if (rtype == CT_APPLICATION) {

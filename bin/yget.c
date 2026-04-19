@@ -13,20 +13,30 @@
  */
 
 #include "ulib.h"
+#include "tls.h"
 
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        printf("usage: yget <url> [outfile]\n");
-        printf("  url: http://ip[:port]/path\n");
+        printf("usage: yget [-d] <url> [outfile]\n");
         return 1;
     }
 
-    const char *url = argv[1];
+    int argi = 1;
+    if (argc > 1 && strcmp(argv[1], "-d") == 0) {
+        tls_debug = 1;
+        argi++;
+    }
+    if (argi >= argc) {
+        printf("usage: yget [-d] <url> [outfile]\n");
+        return 1;
+    }
+
+    const char *url = argv[argi];
     int out_fd = 1;  /* stdout */
 
-    if (argc >= 3) {
-        out_fd = open(argv[2], O_WRONLY | O_CREATE | O_TRUNC);
+    if (argi + 1 < argc) {
+        out_fd = open(argv[argi + 1], O_WRONLY | O_CREATE | O_TRUNC);
         if (out_fd < 0) {
             printf("yget: cannot create %s\n", argv[2]);
             return 1;

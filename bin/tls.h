@@ -22,3 +22,6 @@ int tls_write(tls_conn_t *t, const void *buf, int len);
 
 /* Close the TLS connection and free resources. */
 void tls_close(tls_conn_t *t);
+
+/* Set to 1 to enable timing debug output. */
+extern int tls_debug;

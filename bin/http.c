@@ -163,12 +163,16 @@ int http_get(const char *url, int out_fd, int *status_out)
                             "User-Agent: yw5os/yget\r\n"
                             "\r\n",
                             path, http_hostname);
+        uint32 ht0 = uptime_us(), ht1;
         int wok = tls ? tls_write(tls, req, rlen)
                       : write(fd, req, rlen);
         if (wok != rlen) {
             if (tls) tls_close(tls); else close(fd);
             return -1;
         }
+        ht1 = uptime_us();
+        if (tls && tls_debug) printf("  tls: send request: %u ms\n", (ht1-ht0)/1000);
+        ht0 = ht1;
 
         /* Read response headers in bulk, scanning for \r\n\r\n. */
         char hdr[2048];
@@ -193,6 +197,9 @@ int http_get(const char *url, int out_fd, int *status_out)
             }
         }
         hdr[header_done ? body_start : hpos] = 0;
+        ht1 = uptime_us();
+        if (tls && tls_debug) printf("  tls: recv headers: %u ms\n", (ht1-ht0)/1000);
+        ht0 = ht1;
 
         { char *sp = strchr(hdr, ' '); if (sp) status = atoi(sp + 1); }
 
@@ -239,6 +246,8 @@ int http_get(const char *url, int out_fd, int *status_out)
             body_total += n;
         }
 
+        ht1 = uptime_us();
+        if (tls && tls_debug) printf("  tls: recv body: %u ms\n", (ht1-ht0)/1000);
         if (tls) tls_close(tls); else close(fd);
         return body_total;
     }
