@@ -651,8 +651,20 @@ readline(char *buf, int max)
 
         if (c == '\b' || c == 0x7F) {  /* Backspace */
             if (pos > 0) {
+                int len = strlen(buf);
+                /* Remove char at pos-1, shift tail left */
+                for (int i = pos - 1; i < len; i++)
+                    buf[i] = buf[i + 1];
                 pos--;
-                write(1, "\b \b", 3);
+                /* Redraw: move back, print from pos, space over old last char */
+                write(1, "\b", 1);
+                int tail = len - pos - 1;
+                if (tail > 0)
+                    write(1, buf + pos, tail);
+                write(1, " ", 1);
+                /* Move cursor back to pos */
+                for (int i = 0; i <= tail; i++)
+                    write(1, "\x1b[D", 3);
             }
             continue;
         }
@@ -718,15 +730,59 @@ readline(char *buf, int max)
                 continue;
             }
 
-            /* Ignore other escape sequences (Left, Right, etc.) */
+            if (c3 == 'C') {  /* Right arrow */
+                if (pos < (int)strlen(buf)) {
+                    write(1, "\x1b[C", 3);
+                    pos++;
+                }
+                continue;
+            }
+
+            if (c3 == 'D') {  /* Left arrow */
+                if (pos > 0) {
+                    write(1, "\x1b[D", 3);
+                    pos--;
+                }
+                continue;
+            }
+
+            if (c3 == '3') {  /* Delete key: ESC [ 3 ~ */
+                int c4 = readraw();
+                if (c4 == '~') {
+                    int len = strlen(buf);
+                    if (pos < len) {
+                        for (int i = pos; i < len; i++)
+                            buf[i] = buf[i + 1];
+                        int tail = len - pos - 1;
+                        if (tail > 0)
+                            write(1, buf + pos, tail);
+                        write(1, " ", 1);
+                        for (int i = 0; i <= tail; i++)
+                            write(1, "\x1b[D", 3);
+                    }
+                }
+                continue;
+            }
+
             continue;
         }
 
         /* Regular printable character */
-        if (c >= 32 && c < 127 && pos < max - 1) {
-            buf[pos++] = c;
-            char ch = c;
-            write(1, &ch, 1);
+        if (c >= 32 && c < 127) {
+            int len = strlen(buf);
+            if (len >= max - 1) continue;
+            /* Insert at pos (shift tail right) */
+            for (int i = len; i > pos; i--)
+                buf[i] = buf[i - 1];
+            buf[pos] = c;
+            buf[len + 1] = 0;
+            /* Redraw from pos to end */
+            write(1, buf + pos, len + 1 - pos);
+            pos++;
+            /* Move cursor back to pos */
+            int tail = len + 1 - pos;
+            for (int i = 0; i < tail; i++)
+                write(1, "\x1b[D", 3);
         }
     }
 }

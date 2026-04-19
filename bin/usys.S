@@ -1,5 +1,5 @@
 /*
- * usys.S - i386 syscall stubs for yw5os
+ * usys.S - i486 syscall stubs for yw5os
  *
  * cdecl wrapper -> int $0x80 with eax=num, ebx/ecx/edx/esi/edi=args.
  * The kernel reads args from those registers (see kernel/syscall.c).

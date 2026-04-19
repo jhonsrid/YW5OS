@@ -1,5 +1,5 @@
 /*
- * initcode.S - i386 first user program
+ * initcode.S - i486 first user program
  *
  * Bootstrap: open /dev/console as fd 0, dup it to fd 1 + fd 2, then
  * exec /bin/init. /dev/console, /dev/null, /dev/zero are pre-created

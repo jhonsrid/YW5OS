@@ -37,15 +37,14 @@ static int read_keypress(void)
         char c;
         if (read(0, &c, 1) != 1)
             return -1;
-        int first = (unsigned char)c;
-        /* Drain the rest of the line so a CRLF (telnet/nc) doesn't
-           double-trigger the next page. */
-        if (first != '\n') {
-            char d;
-            while (read(0, &d, 1) == 1 && d != '\n')
-                ;
+        /* Telnet is in character mode -- each keypress is one byte.
+           If we got CR, swallow the following LF to avoid double-advance. */
+        if (c == '\r') {
+            int nb = read_nb(0);
+            (void)nb;  /* discard LF if present */
+            return '\n';
         }
-        return first;
+        return (unsigned char)c;
     }
     return -1;
 }

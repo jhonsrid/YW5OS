@@ -931,7 +931,7 @@ void *localtime(const long *t)
 
 /* ---- Soft-float stubs (TCC needs these but we don't use FP) ----
  *
- * On i386 with -mno-80387 we have no FPU and no compiler-rt soft-float.
+ * On i486 with -mno-80387 we have no FPU and no compiler-rt soft-float.
  * Return zero unconditionally -- yw5os user programs don't actually use
  * any floating point. The symbols just need to exist for header parity.
  */

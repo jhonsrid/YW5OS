@@ -1,4 +1,4 @@
-# yw5os i386 Makefile
+# yw5os i486 Makefile
 #
 # Toolchain: Apple clang + LLVM lld.
 #   brew install lld qemu
@@ -14,7 +14,7 @@ AR      = $(LLVM_BIN)/llvm-ar
 OBJCOPY = $(LLVM_BIN)/llvm-objcopy
 STRIP   = $(LLVM_BIN)/llvm-strip
 
-TARGET  = --target=i386-elf -m32 -march=i386
+TARGET  = --target=i386-elf -m32 -march=i486
 CFLAGS  = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
           -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
           -mno-sse -mno-mmx -mno-sse2 -mno-80387 \

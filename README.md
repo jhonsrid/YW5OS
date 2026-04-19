@@ -46,7 +46,7 @@ See docs directory for further documentation.
 - **No file-level locking.** The filesystem has no advisory or mandatory locking. If multiple processes (e.g. concurrent telnet sessions) write to the same file simultaneously, the last writer wins at the block level and data may be corrupted. This is safe in practice on the single-core kernel for sequential access, but concurrent writes to the same file are not protected.
 
 
-# Prerequisites (i386 branch)
+# Prerequisites
 
 ## Toolchain
 

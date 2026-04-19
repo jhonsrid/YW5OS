@@ -77,7 +77,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
     vga_text_clear();
     klog_init();
 
-    printf("\nyw5os/i386 booting\n");
+    printf("\nyw5os/i486 booting\n");
 
     /* Loader handoff. Two paths are supported:
      *   (a) multiboot1 (`mb_magic == 0x2BADB002`): translate the
@@ -153,7 +153,7 @@ void kernel_main(uint32 mb_magic, uint32 mb_info)
 
     /* Now safe to klog (IDT installed). Log the boot info we gathered
        earlier with printf. */
-    klog("boot", "yw5os/i386 booting");
+    klog("boot", "yw5os/i486 booting");
     if (loader_type == 1)
         klog("boot", "loader=disk (drive 0x%x)", g_bootinfo.boot_drive);
     else if (loader_type == 2)

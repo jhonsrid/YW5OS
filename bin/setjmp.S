@@ -1,5 +1,5 @@
 /*
- * setjmp.S - setjmp/longjmp for i386
+ * setjmp.S - setjmp/longjmp for i486
  *
  * jmp_buf layout (6 longs):
  *   [0] ebx

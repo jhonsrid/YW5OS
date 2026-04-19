@@ -1,5 +1,5 @@
 /*
- * entry.S - i386 user-program entry point
+ * entry.S - i486 user-program entry point
  *
  * exec() builds the user stack so that on entry:
  *   esp+0  = sentinel return address (0xFFFFFFFF)

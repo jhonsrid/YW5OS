@@ -337,7 +337,7 @@ void aes128_encrypt(const aes128_ctx *ctx, const uint8 in[16], uint8 out[16])
 /* ---- GHASH: GF(2^128) multiplication ---- */
 
 /* Multiply x * H in GF(2^128). Uses 32-bit words for the shift/XOR
-   operations (4x fewer ops than byte-by-byte on i386). */
+   operations (4x fewer ops than byte-by-byte on i486). */
 static uint8 ghash_h[16];  /* hash key H, set by ghash_setup */
 
 static void ghash_setup(const uint8 h[16])

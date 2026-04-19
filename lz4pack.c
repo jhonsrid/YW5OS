@@ -10,7 +10,7 @@
  *   uint32 comp_size  = compressed block size in bytes
  *   uint8  data[]     = raw LZ4 block data
  *
- * Host-side build tool only (not compiled for i386).
+ * Host-side build tool only (not compiled for i486).
  */
 
 #include <stdio.h>

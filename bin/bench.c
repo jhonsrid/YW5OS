@@ -1,5 +1,5 @@
 /*
- * bench - Raw CPU benchmark for emulated i386.
+ * bench - Raw CPU benchmark for emulated i486.
  *
  * Runs several tight loops that stress different parts of the CPU
  * and reports iterations per second. Useful for comparing emulator
