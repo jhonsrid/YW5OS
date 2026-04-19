@@ -1123,3 +1123,49 @@ int rename(const char *oldpath, const char *newpath)
     unlink(oldpath);
     return 0;
 }
+
+/* ---- Path utilities ---- */
+
+const char *basename(const char *path)
+{
+    const char *base = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '/' && p[1] != 0)
+            base = p + 1;
+    return base;
+}
+
+int isdir(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) < 0)
+        return 0;
+    return st.type == T_DIR;
+}
+
+void joinpath(char *buf, int bufsz, const char *dir, const char *name)
+{
+    int len = strlen(dir);
+    if (len >= bufsz - 2) len = bufsz - 2;
+    memmove(buf, dir, len);
+    if (len > 0 && buf[len - 1] != '/')
+        buf[len++] = '/';
+    int nlen = strlen(name);
+    if (nlen > bufsz - len - 1) nlen = bufsz - len - 1;
+    memmove(buf + len, name, nlen);
+    buf[len + nlen] = 0;
+}
+
+/* ---- Process state name ---- */
+
+const char *statename(int s)
+{
+    switch (s) {
+    case PS_EMBRYO:   return "embryo";
+    case PS_RUNNABLE: return "ready";
+    case PS_RUNNING:  return "run";
+    case PS_SLEEPING: return "sleep";
+    case PS_ZOMBIE:   return "zombie";
+    default:          return "?";
+    }
+}

@@ -13,24 +13,7 @@
 
 #define BUFSZ 4096
 
-static const char *basename_of(const char *path)
-{
-    const char *base = path;
-    for (const char *p = path; *p; p++)
-        if (*p == '/' && p[1] != 0)
-            base = p + 1;
-    return base;
-}
-
-static int is_directory(const char *path)
-{
-    struct stat st;
-    if (stat(path, &st) < 0)
-        return 0;
-    return st.type == T_DIR;
-}
-
-/* Copy src → dst (full path on dst). Returns 0 on success, -1 on error. */
+/* Copy src -> dst (full path on dst). Returns 0 on success, -1 on error. */
 static int copy_one(const char *src, const char *dst)
 {
     int sfd = open(src, O_RDONLY);
@@ -74,7 +57,7 @@ int main(int argc, char **argv)
     }
 
     const char *dst = argv[argc - 1];
-    int dst_is_dir = is_directory(dst);
+    int dst_is_dir = isdir(dst);
 
     if (argc > 3 && !dst_is_dir) {
         printf("cp: target %s is not a directory\n", dst);
@@ -86,7 +69,7 @@ int main(int argc, char **argv)
         const char *src = argv[i];
         if (dst_is_dir) {
             char path[256];
-            const char *base = basename_of(src);
+            const char *base = basename(src);
             snprintf(path, sizeof(path), "%s/%s", dst, base);
             if (copy_one(src, path) < 0)
                 rc = 1;

@@ -10,18 +10,6 @@
 
 #define MAX_PROCS 64
 
-static const char *state_name(int s)
-{
-    switch (s) {
-    case PS_EMBRYO:   return "embryo";
-    case PS_RUNNABLE: return "ready ";
-    case PS_RUNNING:  return "run   ";
-    case PS_SLEEPING: return "sleep ";
-    case PS_ZOMBIE:   return "zombie";
-    default:          return "?     ";
-    }
-}
-
 static volatile int stop;
 
 static void on_sigint(int sig)
@@ -88,7 +76,7 @@ int main(int argc, char **argv)
             if (pct > 100) pct = 100;
             printf("  %3d  %s  %3u%%  %5u  %s\n",
                    cur[i].pid,
-                   state_name(cur[i].state),
+                   statename(cur[i].state),
                    pct,
                    cur[i].sz / 1024,
                    cur[i].name);

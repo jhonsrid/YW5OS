@@ -728,6 +728,48 @@ static void test_sbrk(void)
 
 /* ---- Main ---- */
 
+static void test_path_utils(void)
+{
+    /* basename */
+    if (strcmp(basename("/foo/bar"), "bar") == 0) pass("basename /foo/bar");
+    else fail("basename /foo/bar", "wrong result");
+
+    if (strcmp(basename("hello"), "hello") == 0) pass("basename bare");
+    else fail("basename bare", "wrong result");
+
+    if (strcmp(basename("/"), "/") == 0 || strcmp(basename("/"), "") == 0)
+        pass("basename /");
+    else fail("basename /", "wrong result");
+
+    /* isdir */
+    if (isdir("/")) pass("isdir /");
+    else fail("isdir /", "root not a dir");
+
+    if (!isdir("/nonexistent")) pass("isdir nonexistent");
+    else fail("isdir nonexistent", "should be false");
+
+    /* joinpath */
+    char buf[64];
+    joinpath(buf, sizeof(buf), "/foo", "bar");
+    if (strcmp(buf, "/foo/bar") == 0) pass("joinpath /foo + bar");
+    else fail("joinpath /foo + bar", buf);
+
+    joinpath(buf, sizeof(buf), "/foo/", "bar");
+    if (strcmp(buf, "/foo/bar") == 0) pass("joinpath /foo/ + bar");
+    else fail("joinpath /foo/ + bar", buf);
+
+    joinpath(buf, sizeof(buf), "/", "etc");
+    if (strcmp(buf, "/etc") == 0) pass("joinpath / + etc");
+    else fail("joinpath / + etc", buf);
+
+    /* statename */
+    if (strcmp(statename(PS_RUNNING), "run") == 0) pass("statename running");
+    else fail("statename running", statename(PS_RUNNING));
+
+    if (strcmp(statename(PS_SLEEPING), "sleep") == 0) pass("statename sleep");
+    else fail("statename sleep", statename(PS_SLEEPING));
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -755,6 +797,7 @@ int main(int argc, char **argv)
     test_dup_redirect();
     test_echo();
     test_cat_pipe();
+    test_path_utils();
 
     printf("=== %d tests: %d passed, %d failed ===\n",
            tests_run, tests_passed, tests_failed);

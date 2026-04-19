@@ -2,16 +2,6 @@
 
 static int long_fmt;
 
-/* Build full path: dir/name */
-static void mkpath(char *buf, const char *dir, const char *name)
-{
-    strcpy(buf, dir);
-    int len = strlen(buf);
-    if (len > 0 && buf[len - 1] != '/')
-        strcat(buf, "/");
-    strcat(buf, name);
-}
-
 static void modestr(int mode, char *buf)
 {
     buf[0] = (mode & 0400) ? 'r' : '-';
@@ -73,7 +63,7 @@ static void ls(const char *path)
 
         if (long_fmt) {
             char fullpath[64];
-            mkpath(fullpath, path, name);
+            joinpath(fullpath, sizeof(fullpath), path, name);
             struct stat est;
             if (stat(fullpath, &est) < 0)
                 printf("%-4s %5s %s\n", "?", "?", name);

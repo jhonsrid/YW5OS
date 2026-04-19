@@ -43,7 +43,7 @@ USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
 USER_COMMON = bin/entry.o bin/usys.o bin/ulib.o bin/stdio.o bin/setjmp.o
 
 # Shared library: same objects minus entry.o (which stays per-binary).
-LIBC_OBJS = bin/usys.o bin/ulib.o bin/stdio.o bin/setjmp.o bin/tui.o bin/http.o
+LIBC_OBJS = bin/usys.o bin/ulib.o bin/stdio.o bin/setjmp.o bin/tui.o bin/http.o bin/crypto.o bin/tls.o
 
 USER_PROGS  = bin/_init bin/_sh bin/_echo bin/_cat bin/_ls \
               bin/_cp bin/_mv bin/_df bin/_du bin/_mem \
@@ -56,7 +56,7 @@ USER_PROGS  = bin/_init bin/_sh bin/_echo bin/_cat bin/_ls \
               bin/_edit \
               bin/_gfxtest bin/_bounce \
               bin/_shutdown bin/_runtests bin/_setup \
-              bin/_reclaim
+              bin/_reclaim bin/_cryptotest
 
 all: disk.img floppy.img
 	@rm -f kernel.elf fs.img fs-floppy.img fs-floppy-packed.bin

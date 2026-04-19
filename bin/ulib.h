@@ -4,6 +4,8 @@
 typedef unsigned char  uint8;
 typedef unsigned short uint16;
 typedef unsigned int   uint32;
+typedef int            int32;
+typedef long long      int64;
 
 /* Syscall numbers (must match kernel trap.h) */
 #define SYS_exit    1
@@ -306,6 +308,14 @@ extern int optind;
 extern int optopt;
 extern char *optarg;
 int   getopt(int argc, char **argv, const char *optstring);
+
+/* Path utilities */
+const char *basename(const char *path);  /* last component of path */
+int   isdir(const char *path);           /* 1 if path is a directory */
+void  joinpath(char *buf, int bufsz, const char *dir, const char *name);
+
+/* Process state name (for ps/top) */
+const char *statename(int state);
 
 /* Process cleanup */
 int   atexit(void (*func)(void));

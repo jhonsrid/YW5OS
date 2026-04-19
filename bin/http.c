@@ -7,9 +7,11 @@
  */
 
 #include "ulib.h"
+#include "tls.h"
 
 /* Hostname from the last http_parse_url call, used for the Host header. */
 char http_hostname[64];
+int  http_is_https;  /* set by http_parse_url */
 
 /* Parse "1.2.3.4" into a uint32 IP address.
  * If the string isn't a valid dotted-quad, falls back to DNS.
@@ -46,8 +48,13 @@ int http_parse_url(const char *url, uint32 *host_ip, int *port,
                    char *path, int pathmax)
 {
     /* Skip scheme. */
-    if (strncmp(url, "http://", 7) == 0)
+    http_is_https = 0;
+    if (strncmp(url, "https://", 8) == 0) {
+        http_is_https = 1;
+        url += 8;
+    } else if (strncmp(url, "http://", 7) == 0) {
         url += 7;
+    }
 
     /* Extract host (up to ':', '/', or end). */
     char hostbuf[64];
@@ -62,7 +69,7 @@ int http_parse_url(const char *url, uint32 *host_ip, int *port,
     if (*host_ip == 0) return -1;
 
     /* Optional port. */
-    *port = 80;
+    *port = http_is_https ? 443 : 80;
     if (*url == ':') {
         url++;
         *port = atoi(url);
@@ -141,6 +148,13 @@ int http_get(const char *url, int out_fd, int *status_out)
             return -1;
         }
 
+        /* TLS handshake for HTTPS */
+        tls_conn_t *tls = 0;
+        if (http_is_https) {
+            tls = tls_connect(fd, http_hostname);
+            if (!tls) { close(fd); return -1; }
+        }
+
         char req[512];
         int rlen = snprintf(req, sizeof(req),
                             "GET %s HTTP/1.0\r\n"
@@ -149,8 +163,10 @@ int http_get(const char *url, int out_fd, int *status_out)
                             "User-Agent: yw5os/yget\r\n"
                             "\r\n",
                             path, http_hostname);
-        if (write(fd, req, rlen) != rlen) {
-            close(fd);
+        int wok = tls ? tls_write(tls, req, rlen)
+                      : write(fd, req, rlen);
+        if (wok != rlen) {
+            if (tls) tls_close(tls); else close(fd);
             return -1;
         }
 
@@ -162,7 +178,8 @@ int http_get(const char *url, int out_fd, int *status_out)
         int body_start = 0;   /* offset in hdr where body begins */
 
         while (!header_done && hpos < (int)sizeof(hdr) - 1) {
-            int n = read(fd, hdr + hpos, (int)sizeof(hdr) - 1 - hpos);
+            int n = tls ? tls_read(tls, hdr + hpos, (int)sizeof(hdr) - 1 - hpos)
+                        : read(fd, hdr + hpos, (int)sizeof(hdr) - 1 - hpos);
             if (n <= 0) break;
             hpos += n;
             /* Scan for \r\n\r\n in what we have. */
@@ -185,7 +202,7 @@ int http_get(const char *url, int out_fd, int *status_out)
             char loc[512];
             if (find_header(hdr, "Location", loc, sizeof(loc))) {
                 /* Drain and close this connection. */
-                close(fd);
+                if (tls) tls_close(tls); else close(fd);
                 /* Absolute URL? */
                 if (strncmp(loc, "http://", 7) == 0 ||
                     strncmp(loc, "https://", 8) == 0) {
@@ -216,12 +233,13 @@ int http_get(const char *url, int out_fd, int *status_out)
 
         /* Read remaining body. */
         int n;
-        while ((n = read(fd, buf, sizeof(buf))) > 0) {
+        while ((n = tls ? tls_read(tls, buf, sizeof(buf))
+                        : read(fd, buf, sizeof(buf))) > 0) {
             write(out_fd, buf, n);
             body_total += n;
         }
 
-        close(fd);
+        if (tls) tls_close(tls); else close(fd);
         return body_total;
     }
 

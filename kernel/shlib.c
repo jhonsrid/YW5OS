@@ -20,7 +20,7 @@
 #include "proc.h"
 
 #define SHLIB_PATH      "/lib/libc.so"
-#define SHLIB_MAX_PAGES 16
+#define SHLIB_MAX_PAGES 32
 
 /* Each page in the library is either shared (text/rodata) or a
  * per-process template (data/BSS). */
