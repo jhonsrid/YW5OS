@@ -66,6 +66,49 @@ static void *bm_memcpy(void *dst, const void *src, uint32 n)
     return dst;
 }
 
+/* LZ4 raw block decompressor. Decompresses `comp_sz` bytes from
+   `src` into `dst`. Returns number of bytes written. */
+#define LZ4_MAGIC 0x4C5A3421u
+
+static uint32 lz4_decompress(const uint8 *src, uint8 *dst,
+                              uint32 comp_sz)
+{
+    const uint8 *send = src + comp_sz;
+    uint8 *dstart = dst;
+
+    while (src < send) {
+        uint8 token = *src++;
+
+        /* Literal length */
+        uint32 lit = token >> 4;
+        if (lit == 15) {
+            uint8 b;
+            do { b = *src++; lit += b; } while (b == 255);
+        }
+        /* Copy literals */
+        const uint8 *ls = src;
+        src += lit;
+        while (lit--) *dst++ = *ls++;
+        if (src >= send) break;
+
+        /* Match offset (little-endian 16-bit) */
+        uint32 off = src[0] | ((uint32)src[1] << 8);
+        src += 2;
+
+        /* Match length */
+        uint32 mat = (token & 0x0F) + 4;
+        if ((token & 0x0F) == 15) {
+            uint8 b;
+            do { b = *src++; mat += b; } while (b == 255);
+        }
+
+        /* Copy match (byte-by-byte for overlapping copies) */
+        uint8 *ref = dst - off;
+        while (mat--) *dst++ = *ref++;
+    }
+    return (uint32)(dst - dstart);
+}
+
 static void *bm_memset(void *dst, int c, uint32 n)
 {
     uint8 *d = (uint8 *)dst;
@@ -192,12 +235,35 @@ void bootmain(void)
     bi->mem_lower_kb   = bios_mem_lower;
     bi->mem_upper_kb   = bios_mem_upper;
     bi->fs_lba_offset  = FS_LBA_OFFSET;
-    /* Floppy: filesystem was loaded to top of RAM by boot2.S */
+    /* Floppy: filesystem was loaded to top of RAM by boot2.S.
+       If the data starts with LZ4_MAGIC, decompress in-place. */
     if (boot_drive < 0x80) {
-        uint32 rd_size = (2880 - 768) * 512u;
-        uint32 memtop  = (1024 + bios_mem_upper) * 1024u;
-        bi->ramdisk_pa   = (memtop - rd_size) & ~0xFFFu;
-        bi->ramdisk_size = rd_size;
+        uint32 rd_sectors = (2880 - FS_LBA_OFFSET);
+        uint32 rd_raw     = rd_sectors * 512u;
+        uint32 memtop     = (1024 + bios_mem_upper) * 1024u;
+        if (memtop > 0x02000000u) memtop = 0x02000000u; /* PHYSTOP */
+        uint32 rd_pa      = (memtop - rd_raw) & ~0xFFFu;
+
+        uint32 *hdr = (uint32 *)rd_pa;
+        if (hdr[0] == LZ4_MAGIC) {
+            uint32 orig_sz = hdr[1];
+            uint32 comp_sz = hdr[2];
+            uint8 *comp_data = (uint8 *)(rd_pa + 12);
+
+            /* Move compressed data to the END of the ramdisk area
+               so decompression from start doesn't overwrite it. */
+            uint8 *safe = (uint8 *)(rd_pa + orig_sz - comp_sz);
+            /* Copy backwards to handle overlap */
+            for (uint32 i = comp_sz; i > 0; i--)
+                safe[i - 1] = comp_data[i - 1];
+
+            lz4_decompress(safe, (uint8 *)rd_pa, comp_sz);
+            bi->ramdisk_pa   = rd_pa;
+            bi->ramdisk_size = orig_sz;
+        } else {
+            bi->ramdisk_pa   = rd_pa;
+            bi->ramdisk_size = rd_raw;
+        }
     } else {
         bi->ramdisk_pa   = 0;
         bi->ramdisk_size = 0;

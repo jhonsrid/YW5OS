@@ -38,6 +38,12 @@
 #ifndef DISK_HEAD
 #define DISK_HEAD 2
 #endif
+#ifndef FLOPPY_FS_LBA
+#define FLOPPY_FS_LBA 768
+#endif
+#ifndef FLOPPY_FS_SECTORS
+#define FLOPPY_FS_SECTORS 2112
+#endif
 
 .code16
 .section .text
@@ -199,15 +205,20 @@ fl_done:
        to copy the 512 bytes using 32-bit data segments. */
     lgdt    gdtdesc
 
-    movw    $768, (fl_lba)
-    movw    $2112, (fl_count)
+    movw    $FLOPPY_FS_LBA, (fl_lba)
+    movw    $FLOPPY_FS_SECTORS, (fl_count)
     movb    $36, (fl_dot_ctr)
 
-    /* Place ramdisk at top of physical RAM, page-aligned. */
+    /* Place ramdisk at top of physical RAM, page-aligned.
+       Cap at PHYSTOP (32 MiB) so it falls within the kernel's
+       mapped region. */
     movl    (bios_mem_upper), %eax
     addl    $1024, %eax             /* total KiB incl. first 1 MiB */
     shll    $10, %eax               /* bytes */
-    subl    $0x108000, %eax         /* minus ramdisk size */
+    cmpl    $0x2000000, %eax
+    jbe     1f
+    movl    $0x2000000, %eax
+1:  subl    $0x108000, %eax         /* minus ramdisk size */
     andl    $0xFFFFF000, %eax       /* page-align down */
     movl    %eax, (fl_ext_dst)
 

@@ -59,7 +59,7 @@ USER_PROGS  = bin/_init bin/_sh bin/_echo bin/_cat bin/_ls \
               bin/_reclaim
 
 all: disk.img floppy.img
-	@rm -f kernel.elf fs.img fs-floppy.img
+	@rm -f kernel.elf fs.img fs-floppy.img fs-floppy-packed.bin
 
 # --- Shared user library ---
 
@@ -73,6 +73,9 @@ bin/libc_syms.ld: bin/libc.so
 	$(STRIP) $<
 
 # --- Filesystem image (host tool) ---
+
+lz4pack: lz4pack.c
+	cc -Wall -Wextra -O2 -o $@ $<
 
 mkfs: mkfs.c
 	cc -Wall -Wextra -O2 -o $@ $<
@@ -162,8 +165,11 @@ $(BOOT)/boot1.o: $(BOOT)/boot1.S
 $(BOOT)/boot2.o: $(BOOT)/boot2.S
 	$(CC) $(BOOT_ASFLAGS) -c $< -o $@
 
-$(BOOT)/boot2-floppy-asm.o: $(BOOT)/boot2.S
-	$(CC) $(BOOT_ASFLAGS) -DDISK_SPT=$(FLOPPY_SPT) -DDISK_HEAD=$(FLOPPY_HEAD) -c $< -o $@
+$(BOOT)/boot2-floppy-asm.o: $(BOOT)/boot2.S fs-floppy-packed.bin
+	$(CC) $(BOOT_ASFLAGS) -DDISK_SPT=$(FLOPPY_SPT) -DDISK_HEAD=$(FLOPPY_HEAD) \
+	  -DFLOPPY_FS_LBA=$(FLOPPY_FS_LBA) \
+	  -DFLOPPY_FS_SECTORS=$$(( ($$(wc -c < fs-floppy-packed.bin) + 511) / 512 )) \
+	  -c $< -o $@
 
 # bootmain is built per-image with the filesystem sector offset.
 $(BOOT)/bootmain-disk.o: $(BOOT)/bootmain.c
@@ -257,13 +263,19 @@ $(BOOT)/boot1-floppy.bin: $(BOOT)/boot1-floppy.o
 fs-floppy.img: mkfs $(USER_PROGS) bin/libc.so boot/boot1.bin boot/boot2-disk.bin
 	./mkfs $@ $(FLOPPY_FSBLOCKS) $(USER_PROGS)
 
-floppy.img: $(BOOT)/boot1-floppy.bin $(BOOT)/boot2-floppy.bin kernel.elf fs-floppy.img
+fs-floppy-packed.bin: fs-floppy.img lz4pack
+	lz4 -9 -f $< /tmp/fs-floppy.lz4
+	./lz4pack /tmp/fs-floppy.lz4 $$(wc -c < $<) $@
+	@rm -f /tmp/fs-floppy.lz4
+
+floppy.img: $(BOOT)/boot1-floppy.bin $(BOOT)/boot2-floppy.bin kernel.elf fs-floppy-packed.bin
 	@dd if=/dev/zero of=$@ bs=512 count=$(FLOPPY_SECTORS) status=none
 	dd if=$(BOOT)/boot1-floppy.bin   of=$@ conv=notrunc status=none
 	dd if=$(BOOT)/boot2-floppy.bin   of=$@ conv=notrunc bs=512 seek=1 status=none
 	dd if=kernel.elf                 of=$@ conv=notrunc bs=512 seek=64 status=none
-	dd if=fs-floppy.img              of=$@ conv=notrunc bs=512 seek=$(FLOPPY_FS_LBA) status=none
-	@echo "floppy.img: 1.44 MB (CHS $(FLOPPY_CYL)/$(FLOPPY_HEAD)/$(FLOPPY_SPT)), $(FLOPPY_FSBLOCKS) fs blocks"
+	dd if=fs-floppy-packed.bin       of=$@ conv=notrunc bs=512 seek=$(FLOPPY_FS_LBA) status=none
+	@ksz=$$(wc -c < kernel.elf); csz=$$(wc -c < fs-floppy-packed.bin); \
+	echo "floppy.img: kernel $${ksz}B, fs $${csz}B (LZ4), $(FLOPPY_FSBLOCKS) blocks"
 
 # --- QEMU ---
 
@@ -306,6 +318,6 @@ clean:
 	rm -f bin/*.o bin/*.elf bin/*.bin bin/libc.so bin/libc_syms.ld
 	rm -f $(wildcard bin/_*)
 	rm -f tests/*.o
-	rm -f mkfs fs.img
+	rm -f mkfs lz4pack fs.img fs-floppy-packed.bin
 
 .PHONY: all run debug run-disk debug-disk run-86box clean

@@ -5,6 +5,8 @@
 *.so
 bin/_*
 mkfs
+lz4pack
+bin/libc_syms.ld
 .DS_Store
 MOUNT/
 media/
