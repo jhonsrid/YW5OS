@@ -13,7 +13,7 @@
 
 #include "ulib.h"
 
-#define MAXARGS 10
+#define MAXARGS 64
 #define MAXLINE 256
 #define HISTSIZE 32
 #define MAXJOBS  8
@@ -620,7 +620,7 @@ static char *try_complete(char *buf, int *pp, int max)
 }
 
 /*
- * readline - Read a line with history support using readraw().
+ * readline - Read a line with history support via term_getc().
  *            Handles: printable chars, backspace, Enter, Up/Down arrows.
  *            Returns NULL on EOF (Ctrl-D on empty line).
  */
@@ -635,7 +635,7 @@ readline(char *buf, int max)
     buf[0] = 0;
 
     for (;;) {
-        int c = readraw();
+        int c = term_getc();
         if (c < 0) return NULL;
 
         if (c == '\n' || c == '\r') {
@@ -685,9 +685,9 @@ readline(char *buf, int max)
         }
 
         if (c == 27) {  /* ESC -- start of arrow key sequence */
-            int c2 = readraw();
+            int c2 = term_getc();
             if (c2 != '[') continue;
-            int c3 = readraw();
+            int c3 = term_getc();
 
             if (c3 == 'A') {  /* Up arrow */
                 if (hist_pos <= 0 || hist_pos <= hist_count - HISTSIZE)
@@ -747,7 +747,7 @@ readline(char *buf, int max)
             }
 
             if (c3 == '3') {  /* Delete key: ESC [ 3 ~ */
-                int c4 = readraw();
+                int c4 = term_getc();
                 if (c4 == '~') {
                     int len = strlen(buf);
                     if (pos < len) {
@@ -1060,6 +1060,111 @@ strip_background(char *line)
     return 0;
 }
 
+/* ---- Glob expansion (? and *) ---- */
+
+/* Match a pattern against a name. ? matches one char, * matches any string. */
+static int glob_match(const char *pat, const char *name)
+{
+    while (*pat) {
+        if (*pat == '*') {
+            pat++;
+            if (*pat == 0) return 1;  /* trailing * matches everything */
+            while (*name) {
+                if (glob_match(pat, name)) return 1;
+                name++;
+            }
+            return 0;
+        }
+        if (*pat == '?') {
+            if (*name == 0) return 0;
+            pat++; name++;
+            continue;
+        }
+        if (*pat != *name) return 0;
+        pat++; name++;
+    }
+    return (*name == 0);
+}
+
+/* Check if a string contains glob characters */
+static int has_glob(const char *s)
+{
+    for (; *s; s++)
+        if (*s == '*' || *s == '?') return 1;
+    return 0;
+}
+
+/* Expand glob patterns in argv. Returns new argc.
+   Uses static storage for expanded argument strings. */
+static char  glob_strs[MAXARGS][MAXLINE];
+static char *glob_argv[MAXARGS + 1];
+
+static int expand_globs(char **argv, int argc)
+{
+    int out = 0;
+
+    for (int i = 0; i < argc && out < MAXARGS; i++) {
+        if (!has_glob(argv[i])) {
+            glob_argv[out++] = argv[i];
+            continue;
+        }
+
+        /* Split into directory + pattern */
+        char dir[MAXLINE], pat[MAXLINE];
+        const char *slash = 0;
+        for (const char *p = argv[i]; *p; p++)
+            if (*p == '/') slash = p;
+
+        if (slash) {
+            int dlen = slash - argv[i] + 1;
+            memcpy(dir, argv[i], dlen);
+            dir[dlen] = 0;
+            strcpy(pat, slash + 1);
+        } else {
+            strcpy(dir, ".");
+            strcpy(pat, argv[i]);
+        }
+
+        /* Read directory and match */
+        int fd = open(dir, O_RDONLY);
+        if (fd < 0) {
+            glob_argv[out++] = argv[i];  /* no match, keep as-is */
+            continue;
+        }
+
+        int matched = 0;
+        struct dirent de;
+        while (read(fd, &de, sizeof(de)) == sizeof(de)) {
+            if (de.inum == 0) continue;
+            char name[DIRSIZ + 1];
+            int n = 0;
+            while (n < DIRSIZ && de.name[n]) { name[n] = de.name[n]; n++; }
+            name[n] = 0;
+            if (name[0] == '.' && pat[0] != '.') continue;  /* skip hidden */
+            if (glob_match(pat, name) && out < MAXARGS) {
+                if (slash) {
+                    joinpath(glob_strs[out], MAXLINE, dir, name);
+                } else {
+                    strcpy(glob_strs[out], name);
+                }
+                glob_argv[out] = glob_strs[out];
+                out++;
+                matched++;
+            }
+        }
+        close(fd);
+
+        if (matched == 0)
+            glob_argv[out++] = argv[i];  /* no match, keep pattern */
+    }
+
+    glob_argv[out] = 0;
+    /* Copy back to original argv */
+    for (int i = 0; i <= out; i++)
+        argv[i] = glob_argv[i];
+    return out;
+}
+
 static void
 runcmd(char *line, int bg)
 {
@@ -1137,6 +1242,9 @@ runcmd(char *line, int bg)
 
     if (argc == 0)
         return;
+
+    /* Expand glob patterns (*, ?) in arguments */
+    argc = expand_globs(argv, argc);
 
     /* Builtins */
     if (strcmp(argv[0], "exit") == 0 || strcmp(argv[0], "logout") == 0) {

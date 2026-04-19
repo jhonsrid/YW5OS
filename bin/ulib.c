@@ -1169,3 +1169,48 @@ const char *statename(int s)
     default:          return "?";
     }
 }
+
+/* ---- Terminal input abstraction ---- */
+
+static int term_current_mode = -1;  /* -1 = not initialised */
+
+void term_init(void)
+{
+    struct stat st;
+    if (fstat(0, &st) == 0 && st.type == T_DEVICE)
+        term_current_mode = TERM_CONSOLE;
+    else if (fstat(1, &st) < 0)
+        term_current_mode = TERM_SOCKET;  /* fstat fails on sockets */
+    else
+        term_current_mode = TERM_PIPE;
+}
+
+int term_mode(void)
+{
+    if (term_current_mode < 0) term_init();
+    return term_current_mode;
+}
+
+int term_getc(void)
+{
+    if (term_current_mode < 0) term_init();
+    if (term_current_mode == TERM_CONSOLE)
+        return readraw();
+    /* Socket/pipe: read one byte */
+    char c;
+    if (read(0, &c, 1) != 1) return -1;
+    /* Telnet sends CR LF for Enter -- swallow the LF */
+    if (c == '\r') {
+        read_nb(0);  /* discard LF if present */
+        return '\n';
+    }
+    return (unsigned char)c;
+}
+
+int term_getc_nb(void)
+{
+    if (term_current_mode < 0) term_init();
+    if (term_current_mode == TERM_CONSOLE)
+        return readraw_nb();
+    return read_nb(0);
+}

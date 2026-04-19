@@ -70,7 +70,8 @@ void tui_flush(void)
 void tui_init(void)
 {
     struct stat st;
-    tui_interactive = (fstat(0, &st) == 0 && st.type == T_DEVICE);
+    term_init();
+    tui_interactive = (term_mode() == TERM_CONSOLE);
     tui_bufpos = 0;
     tui_clear();
     tui_hide_cursor();
@@ -220,26 +221,12 @@ void tui_status(const char *text, int fg, int bg)
 
 static int raw_read(void)
 {
-    if (tui_interactive)
-        return readraw();
-    char c;
-    if (read(0, &c, 1) != 1) return -1;
-    return (unsigned char)c;
+    return term_getc();
 }
 
-/* Non-blocking read: returns -1 immediately if no data available.
-   For VGA console uses readraw_nb(); for sockets tries a 1-byte read
-   (sockets always have data ready or return immediately). */
 static int raw_peek(void)
 {
-    if (tui_interactive)
-        return readraw_nb();
-    /* For non-interactive (telnet), do a short usleep then try
-       non-blocking. If the ESC was part of a sequence, the rest
-       of the bytes should already be in the TCP buffer. */
-    usleep(5000);
-    /* Fall back to blocking read -- telnet sequences arrive together. */
-    return -1;
+    return term_getc_nb();
 }
 
 int tui_getkey(void)

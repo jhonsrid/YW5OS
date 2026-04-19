@@ -1,20 +1,35 @@
-# Shell Built-ins
+# Shell
 
 Programs live in `/bin/`. The shell automatically searches `/bin/` when a bare command name is used.
 
-Shell built-ins are:
+## Built-in Commands
 
 | Command | Description |
 |---------|-------------|
-| `cd dir` | Change directory (shell builtin) |
-| `export NAME=VALUE` | Set environment variable (shell builtin) |
-| `env` | Print all environment variables (shell builtin) |
-| `jobs` / `fg [%N]` / `bg` | Background-job control (shell builtins) |
-| `kill [-SIG] PID|%JOB` | Send a signal (shell builtin) |
-| `exit [N]` / `logout [N]` | Exit the shell (shell builtin) |
+| `cd dir` | Change directory |
+| `export NAME=VALUE` | Set environment variable |
+| `env` | Print all environment variables |
+| `jobs` | List background jobs |
+| `fg [%N]` | Bring job to foreground |
+| `bg [%N]` | Resume stopped job in background |
+| `kill [-SIG] PID\|%JOB` | Send signal to process or job |
+| `sh script.sh` | Run a shell script |
+| `exit [N]` / `logout [N]` | Exit the shell with optional status |
 
-# Shell features
-Pipes (`echo hello | cat`), output redirection (`echo test > file`), append (`echo more >> file`), and input redirection (`cat < file`) are supported.
+## Syntax Features
+
+| Feature | Example |
+|---------|---------|
+| Pipes | `ls \| more` |
+| Output redirect | `echo hello > file` |
+| Append redirect | `echo more >> file` |
+| Input redirect | `cat < file` |
+| Background | `sleep 10 &` |
+| Glob `*` | `ls *.md` (match zero or more chars) |
+| Glob `?` | `ls /dev/???` (match exactly one char) |
+| `$?` | Exit status of last command |
+
+Globs expand against the filesystem before the command runs. If no files match, the pattern is passed through as-is. Hidden files (starting with `.`) are skipped unless the pattern starts with `.`.
 
 Filenames or arguments containing spaces or other shell metacharacters can be passed using POSIX-style quoting:
 
@@ -28,8 +43,24 @@ $ echo data > 'output with spaces.txt'          # works for redirection targets 
 
 Quoting protects spaces, tabs, `&`, `|`, `>`, and `<` from the tokeniser. Single quotes have no escapes inside; double quotes accept `\<char>` to embed a literal quote or backslash.
 
-# Filename completion
-**Tab completion** of filenames is wired into the interactive `readline` (local console; not over telnet, where the line discipline lives in the remote terminal). Hit TAB on the trailing word and the shell looks at the directory the prefix names (or the cwd if there's no `/`):
+## Line Editing
+
+| Key | Action |
+|-----|--------|
+| Left/Right arrows | Move cursor within the line |
+| Up/Down arrows | Browse command history |
+| Backspace | Delete character before cursor |
+| Delete | Delete character at cursor |
+| Tab | Filename completion |
+| Ctrl-U | Kill entire line |
+| Ctrl-D | EOF (exit on empty line) |
+| Ctrl-C | Send SIGINT to foreground process |
+
+Line editing works on both the local console and over telnet.
+
+## Filename Completion
+
+Hit TAB on the trailing word and the shell looks at the directory the prefix names (or the cwd if there's no `/`):
 
 ```sh
 $ cat /etc/ep<TAB>

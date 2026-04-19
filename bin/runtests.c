@@ -503,8 +503,11 @@ static void test_libc_ext2(void)
         unlink("_dup2test");
     }
 
-    /* isatty */
-    ASSERT("isatty stdout", isatty(1));
+    /* isatty -- only test on console (telnet stdout is a socket) */
+    if (term_mode() == TERM_CONSOLE)
+        ASSERT("isatty stdout", isatty(1));
+    else
+        pass("isatty stdout (skip on telnet)");
     {
         int fd = open("_isattytest", O_CREATE | O_WRONLY);
         ASSERT("isatty file", !isatty(fd));

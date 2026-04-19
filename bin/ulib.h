@@ -317,6 +317,16 @@ void  joinpath(char *buf, int bufsz, const char *dir, const char *name);
 /* Process state name (for ps/top) */
 const char *statename(int state);
 
+/* Terminal input abstraction -- hides console vs telnet differences */
+#define TERM_CONSOLE 1    /* local keyboard via readraw() */
+#define TERM_SOCKET  2    /* telnet/nc via read(0,...) */
+#define TERM_PIPE    0    /* pipe/file, not interactive */
+
+void  term_init(void);          /* detect mode from stdin/stdout fstat */
+int   term_mode(void);          /* TERM_CONSOLE, TERM_SOCKET, or TERM_PIPE */
+int   term_getc(void);          /* blocking read, handles CR->LF */
+int   term_getc_nb(void);       /* non-blocking, -1 if nothing */
+
 /* Process cleanup */
 int   atexit(void (*func)(void));
 

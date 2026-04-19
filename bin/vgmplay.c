@@ -232,7 +232,7 @@ static void show_progress(void)
 static void poll_keys(void)
 {
     for (;;) {
-        int c = read_nb(0);
+        int c = term_getc_nb();
         if (c < 0) return;
         switch (c) {
         case ' ':

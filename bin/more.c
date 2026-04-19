@@ -18,35 +18,16 @@
 
 #include "ulib.h"
 
-/* Pagination mode, picked once at startup from stdout's fd type. */
-#define MODE_DUMP    0   /* output is not a terminal -- no paging   */
-#define MODE_CONSOLE 1   /* read keystrokes via readraw()          */
-#define MODE_SOCKET  2   /* read via read(0) (line-buffered peer)  */
-static int mode;
+static int mode;  /* TERM_PIPE, TERM_CONSOLE, or TERM_SOCKET */
 
 static int screen_cols  = 80;
 static int screen_lines = 24;   /* visible rows minus prompt row */
 
-/* Block until the user hits a key (or Enter, on a remote terminal).
- * Returns the byte read, or -1 on EOF / unsupported mode. */
+/* Block until the user hits a key. Returns byte or -1 on EOF. */
 static int read_keypress(void)
 {
-    if (mode == MODE_CONSOLE)
-        return readraw();
-    if (mode == MODE_SOCKET) {
-        char c;
-        if (read(0, &c, 1) != 1)
-            return -1;
-        /* Telnet is in character mode -- each keypress is one byte.
-           If we got CR, swallow the following LF to avoid double-advance. */
-        if (c == '\r') {
-            int nb = read_nb(0);
-            (void)nb;  /* discard LF if present */
-            return '\n';
-        }
-        return (unsigned char)c;
-    }
-    return -1;
+    if (mode == TERM_PIPE) return -1;
+    return term_getc();
 }
 
 static int
@@ -59,7 +40,7 @@ show(int fd, const char *name)
 
     /* Clear the screen so the file always starts at the top
        regardless of where the cursor was when more was launched. */
-    if (mode == MODE_CONSOLE)
+    if (mode == TERM_CONSOLE)
         write(1, "\f", 1);
 
     if (name) {
@@ -90,7 +71,7 @@ show(int fd, const char *name)
                 if (col >= screen_cols) { col = 0; newline = 1; }
             }
 
-            if (newline && mode != MODE_DUMP) {
+            if (newline && mode != TERM_PIPE) {
                 lines++;
                 if (lines >= screen_lines) {
                     write(1, &buf[i + 1 - run], run);
@@ -116,14 +97,8 @@ show(int fd, const char *name)
 
 int main(int argc, char **argv)
 {
-    /* Pick the pagination mode from stdout's fd type. fstat returns
-       T_DEVICE for the kernel console and -1 for sockets/pipes. */
-    struct stat st;
-    if (fstat(1, &st) == 0) {
-        mode = (st.type == T_DEVICE) ? MODE_CONSOLE : MODE_DUMP;
-    } else {
-        mode = MODE_SOCKET;
-    }
+    term_init();
+    mode = term_mode();
 
     /* Screen size from environment, with sane fallbacks. */
     char *e;
