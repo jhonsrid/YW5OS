@@ -10,4 +10,5 @@ bin/libc_syms.ld
 .DS_Store
 MOUNT/
 media/
+tools/lua/lua-5.5.0/
 

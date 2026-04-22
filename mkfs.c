@@ -493,6 +493,10 @@ int main(int argc, char *argv[])
     uint32 testdir = mkfs_mkdir(rootino, "tests");
     mkfs_adddir(testdir, "tests");
 
+    printf("mkfs: creating /scripts\n");
+    uint32 scriptdir = mkfs_mkdir(rootino, "scripts");
+    mkfs_adddir(scriptdir, "scripts");
+
     printf("mkfs: creating /docs\n");
     uint32 docdir = mkfs_mkdir(rootino, "docs");
     mkfs_adddir(docdir, "docs");

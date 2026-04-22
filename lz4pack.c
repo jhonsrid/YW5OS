@@ -51,12 +51,10 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    int skip = 7;  /* magic(4) + FLG(1) + BD(1) + checksum(1) */
-    if (hdr[4] & 0x08) {
-        /* Content size present -- skip 8 more bytes */
+    /* magic(4) + FLG(1) + BD(1) + checksum(1) already consumed. If the
+     * FLG byte advertises a content-size field, 8 more bytes follow. */
+    if (hdr[4] & 0x08)
         fread(hdr + 7, 1, 8, fin);
-        skip += 8;
-    }
 
     /* Read block size (4 bytes, little-endian) */
     uint8_t bsz[4];

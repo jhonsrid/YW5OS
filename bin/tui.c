@@ -69,7 +69,6 @@ void tui_flush(void)
 
 void tui_init(void)
 {
-    struct stat st;
     term_init();
     tui_interactive = (term_mode() == TERM_CONSOLE);
     tui_bufpos = 0;

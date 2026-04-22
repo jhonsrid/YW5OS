@@ -13,10 +13,8 @@ Shell:    Builtins: cd, exit, export, env, jobs, fg, bg, kill, sh
 Install:  setup               (install yw5os to IDE hard disk from floppy)
           reclaim             (free kernel image copy for live floppy use)
 
-Telnet:   telnet <host> 2323  (QEMU) or port 2023 (86Box)
-
-Web get: yget <page>       Supports http and https
-
+Telnet:   telnet <host> <port> (telnet INTO machine, qemu: 2323, 86box: 2023)
+Web get: yget <page>           (Supports http and https)
 HostFS:   cd /host             (if hostfs.py is running)
-
-Help:     more /docs/<...>.md (see /docs for documentation)
+Lua:      lua scripts/demo.lua (or helloworld.lua)
+Help:     more /docs/<...>.md  (see /docs for documentation)

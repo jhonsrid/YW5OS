@@ -218,7 +218,11 @@ fl_done:
     cmpl    $0x2000000, %eax
     jbe     1f
     movl    $0x2000000, %eax
-1:  subl    $0x108000, %eax         /* minus ramdisk size */
+    /* Ramdisk reserves (2880 - FLOPPY_FS_LBA) * 512 bytes at the top
+       of physical RAM; bootmain.c will later LZ4-decompress the
+       payload in place inside that window. Must exactly match the
+       bootmain.c calculation. */
+1:  subl    $((2880 - FLOPPY_FS_LBA) * 512), %eax
     andl    $0xFFFFF000, %eax       /* page-align down */
     movl    %eax, (fl_ext_dst)
 

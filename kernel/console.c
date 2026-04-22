@@ -79,7 +79,7 @@ int consoleread(int user, char *dst, int n)
 
     while (n > 0) {
         while (cons.r == cons.w) {
-            if (curproc && curproc->killed)
+            if (curproc && (curproc->killed || curproc->pending_sig))
                 return -1;
             sleep(&cons.r);
         }

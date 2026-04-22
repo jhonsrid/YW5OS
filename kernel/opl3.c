@@ -67,3 +67,20 @@ int opl3_is_initted(void)
 {
     return opl3_initted;
 }
+
+/* Key off every voice. Called from exit() so that long-release pad
+ * sounds don't hang after the process that triggered them dies —
+ * with a slow-release envelope the hardware would otherwise sustain
+ * the last-keyed notes until another program keyed them off.
+ *
+ * Bank 0 channels 0..8 use reg 0xB0+ch; bank 1 channels 0..8 use
+ * reg 0x1B0+ch. Writing 0 clears the key-on bit. */
+void opl3_silence(void)
+{
+    if (!opl3_initted)
+        return;
+    for (int ch = 0; ch < 9; ch++) {
+        opl3_write(0xB0  + ch, 0);
+        opl3_write(0x1B0 + ch, 0);
+    }
+}

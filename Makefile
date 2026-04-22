@@ -45,7 +45,7 @@ USER_COMMON = bin/entry.o bin/usys.o bin/ulib.o bin/stdio.o bin/setjmp.o
 # Shared library: same objects minus entry.o (which stays per-binary).
 LIBC_OBJS = bin/usys.o bin/ulib.o bin/stdio.o bin/setjmp.o bin/tui.o bin/http.o bin/crypto.o bin/tls.o
 
-USER_PROGS  = bin/_init bin/_sh bin/_echo bin/_cat bin/_ls \
+USER_PROGS_CORE = bin/_init bin/_sh bin/_echo bin/_cat bin/_ls \
               bin/_cp bin/_mv bin/_df bin/_du bin/_mem \
               bin/_mkdir bin/_rm bin/_wc bin/_pwd bin/_sleep \
               bin/_chmod bin/_more bin/_date bin/_clear \
@@ -57,6 +57,38 @@ USER_PROGS  = bin/_init bin/_sh bin/_echo bin/_cat bin/_ls \
               bin/_gfxtest bin/_bounce \
               bin/_shutdown bin/_runtests bin/_setup \
               bin/_reclaim bin/_cryptotest
+
+USER_PROGS        = $(USER_PROGS_CORE) bin/_lua
+USER_PROGS_FLOPPY = $(USER_PROGS)
+
+# --- Lua 5.5.0 -------------------------------------------------------
+# Downloaded on first build; subsequent builds reuse the extracted tree.
+
+LUA_VERSION = 5.5.0
+LUA_URL     = https://www.lua.org/ftp/lua-$(LUA_VERSION).tar.gz
+LUA_SRCDIR  = tools/lua/lua-$(LUA_VERSION)/src
+LUA_STAMP   = tools/lua/lua-$(LUA_VERSION)/.extracted
+
+LUA_LIB_SRCS = lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem \
+               lobject lopcodes lparser lstate lstring ltable ltm \
+               lundump lvm lzio \
+               lauxlib lbaselib lcorolib ldblib liolib lmathlib \
+               loadlib loslib lstrlib ltablib lutf8lib linit
+LUA_OBJS = $(addprefix $(LUA_SRCDIR)/,$(addsuffix .o,$(LUA_LIB_SRCS))) \
+           $(LUA_SRCDIR)/lua.o \
+           tools/lua/libm/softfloat.o \
+           tools/lua/libm/libm.o \
+           tools/lua/libm/lua_syshims.o \
+           tools/lua/hw/yw5os_hw.o \
+           tools/lua/hw/font8x8.o
+
+LUA_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
+             -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
+             -mno-sse -mno-mmx -mno-sse2 -mno-80387 \
+             -Wno-implicit-function-declaration -Wno-incompatible-library-redeclaration \
+             -Wno-builtin-requires-header \
+             -DLUA_USE_C89 -O2 -g \
+             -Itools/lua/sysroot/include -I$(LUA_SRCDIR) -Ibin
 
 all: disk.img floppy.img
 	@rm -f kernel.elf fs.img fs-floppy.img fs-floppy-packed.bin
@@ -80,7 +112,9 @@ lz4pack: lz4pack.c
 mkfs: mkfs.c
 	cc -Wall -Wextra -O2 -o $@ $<
 
-fs.img: mkfs $(USER_PROGS) bin/libc.so boot/boot1.bin boot/boot2-disk.bin
+FS_EXTRAS = $(wildcard scripts/*.lua tests/*.sh)
+
+fs.img: mkfs $(USER_PROGS) bin/libc.so boot/boot1.bin boot/boot2-disk.bin $(FS_EXTRAS)
 	./mkfs $@ 10192 $(USER_PROGS)
 
 # --- Build rules ---
@@ -132,6 +166,47 @@ bin/_%: bin/%cmd.o bin/entry.o bin/libc_syms.ld bin/user.ld
 
 bin/_bounce: bin/bounce.o bin/entry.o bin/libc_syms.ld bin/user.ld
 	$(LD) $(LDFLAGS) -T bin/user.ld -T bin/libc_syms.ld -o $@ bin/entry.o bin/bounce.o
+	$(STRIP) $@
+
+# --- Lua: download, patch luaconf.h, compile, link --------------------
+
+$(LUA_STAMP): tools/lua/patches/luaconf.h
+	@mkdir -p tools/lua
+	@if [ ! -f $(LUA_SRCDIR)/lua.h ]; then \
+	  echo "==> downloading $(LUA_URL)"; \
+	  rm -rf tools/lua/lua-$(LUA_VERSION); \
+	  curl -fsSL $(LUA_URL) | tar xz -C tools/lua/; \
+	fi
+	cp tools/lua/patches/luaconf.h $(LUA_SRCDIR)/luaconf.h
+	@rm -f $(LUA_SRCDIR)/*.o
+	@touch $@
+
+# The .c files don't exist on a fresh checkout — they only appear
+# after the stamp rule extracts the tarball. This empty rule tells
+# make "any Lua .c file is produced by the stamp", so when it's
+# looking for e.g. lapi.c and not finding it on disk, it knows to
+# run the stamp rule first instead of giving up with "no rule".
+$(LUA_SRCDIR)/%.c: $(LUA_STAMP) ;
+
+# Without .PRECIOUS, make treats the .c files as intermediates (since
+# they're outputs of a pattern rule used only to produce .o's) and
+# auto-deletes them after a successful build. The next `make clean`
+# then nukes the stamp, but the Lua source tree still exists minus the
+# .c files — the stamp's `is the tree here?` check was fooled. Keep
+# the sources on disk so subsequent rebuilds are fast and incremental.
+.PRECIOUS: $(LUA_SRCDIR)/%.c
+
+$(LUA_SRCDIR)/%.o: $(LUA_SRCDIR)/%.c $(LUA_STAMP)
+	$(CC) $(LUA_CFLAGS) -c $< -o $@
+
+tools/lua/libm/%.o: tools/lua/libm/%.c
+	$(CC) $(LUA_CFLAGS) -c $< -o $@
+
+tools/lua/hw/%.o: tools/lua/hw/%.c
+	$(CC) $(LUA_CFLAGS) -c $< -o $@
+
+bin/_lua: $(LUA_OBJS) bin/entry.o bin/libc_syms.ld bin/user.ld
+	$(LD) $(LDFLAGS) -T bin/user.ld -T bin/libc_syms.ld -o $@ bin/entry.o $(LUA_OBJS)
 	$(STRIP) $@
 
 # --- Test programs (source in tests/, binaries in bin/) ---
@@ -245,9 +320,12 @@ FLOPPY_CYL  = 80
 FLOPPY_HEAD = 2
 FLOPPY_SPT  = 18
 FLOPPY_SECTORS = 2880
-# FS starts at sector 768 (right after the ~635-sector kernel).
-FLOPPY_FS_LBA  = 768
-FLOPPY_FSBLOCKS = 264   # (2880-768) * 512 / 4096
+# Kernel is ~193 sectors; reserve 320 sectors (160 KB) and use the rest
+# for the filesystem. Constraint: orig_sz (FLOPPY_FSBLOCKS*4096) must be
+# <= rd_raw ((2880-FLOPPY_FS_LBA)*512) — bootmain.c decompresses the fs
+# in-place inside that window, so the uncompressed size can't exceed it.
+FLOPPY_FS_LBA  = 384
+FLOPPY_FSBLOCKS = 312   # (2880-384) * 512 / 4096
 
 $(BOOT)/boot1-floppy.o: $(BOOT)/boot1.S
 	$(CC) $(BOOT_ASFLAGS) -DDISK_SPT=$(FLOPPY_SPT) -DDISK_HEAD=$(FLOPPY_HEAD) -c $< -o $@
@@ -260,8 +338,8 @@ $(BOOT)/boot1-floppy.bin: $(BOOT)/boot1-floppy.o
 	printf '\x55\xAA' | dd of=$@ bs=1 seek=510 count=2 conv=notrunc status=none; \
 	rm -f $@.tmp
 
-fs-floppy.img: mkfs $(USER_PROGS) bin/libc.so boot/boot1.bin boot/boot2-disk.bin
-	./mkfs $@ $(FLOPPY_FSBLOCKS) $(USER_PROGS)
+fs-floppy.img: mkfs $(USER_PROGS_FLOPPY) bin/libc.so boot/boot1.bin boot/boot2-disk.bin $(FS_EXTRAS)
+	./mkfs $@ $(FLOPPY_FSBLOCKS) $(USER_PROGS_FLOPPY)
 
 fs-floppy-packed.bin: fs-floppy.img lz4pack
 	lz4 -9 -f $< /tmp/fs-floppy.lz4
@@ -319,5 +397,9 @@ clean:
 	rm -f $(wildcard bin/_*)
 	rm -f tests/*.o
 	rm -f mkfs lz4pack fs.img fs-floppy-packed.bin
+	rm -f $(LUA_SRCDIR)/*.o tools/lua/libm/*.o $(LUA_STAMP)
+
+distclean: clean
+	rm -rf tools/lua/lua-$(LUA_VERSION)
 
 .PHONY: all run debug run-disk debug-disk run-86box clean

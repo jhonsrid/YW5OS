@@ -15,6 +15,7 @@
 #include "gdt.h"
 #include "trap.h"
 #include "fs.h"
+#include "opl3.h"
 #include "file.h"
 #include "log.h"
 
@@ -309,6 +310,10 @@ void exit(int status)
        descriptors so the user is interactively looking at restored
        text mode while the rest of cleanup runs. */
     proc_release_fb(curproc);
+
+    /* Silence OPL3 so long-release pad voices don't hang after the
+       process dies. No-op if the chip was never initialised. */
+    opl3_silence();
 
     for (int fd = 0; fd < NOFILE; fd++) {
         if (curproc->ofile[fd]) {
