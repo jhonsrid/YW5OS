@@ -37,7 +37,7 @@ KOBJS = $(K)/boot.o $(K)/vectors.o $(K)/swtch.o \
 
 USER_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
               -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
-              -mno-sse -mno-mmx -mno-sse2 -mno-80387 \
+              -mno-sse -mno-mmx -mno-sse2 \
               -Wall -Wextra -Wno-unused-parameter -O2 -g -Ibin
 
 USER_COMMON = bin/entry.o bin/usys.o bin/ulib.o bin/stdio.o bin/setjmp.o
@@ -76,15 +76,15 @@ LUA_LIB_SRCS = lapi lcode lctype ldebug ldo ldump lfunc lgc llex lmem \
                loadlib loslib lstrlib ltablib lutf8lib linit
 LUA_OBJS = $(addprefix $(LUA_SRCDIR)/,$(addsuffix .o,$(LUA_LIB_SRCS))) \
            $(LUA_SRCDIR)/lua.o \
-           tools/lua/libm/softfloat.o \
            tools/lua/libm/libm.o \
+           tools/lua/libm/int64div.o \
            tools/lua/libm/lua_syshims.o \
            tools/lua/hw/yw5os_hw.o \
            tools/lua/hw/font8x8.o
 
 LUA_CFLAGS = $(TARGET) -ffreestanding -nostdlib -nostdlibinc \
              -fno-pic -fno-pie -fno-stack-protector -fno-builtin \
-             -mno-sse -mno-mmx -mno-sse2 -mno-80387 \
+             -mno-sse -mno-mmx -mno-sse2 \
              -Wno-implicit-function-declaration -Wno-incompatible-library-redeclaration \
              -Wno-builtin-requires-header \
              -DLUA_USE_C89 -O2 -g \
@@ -207,6 +207,7 @@ tools/lua/hw/%.o: tools/lua/hw/%.c
 
 bin/_lua: $(LUA_OBJS) bin/entry.o bin/libc_syms.ld bin/user.ld
 	$(LD) $(LDFLAGS) -T bin/user.ld -T bin/libc_syms.ld -o $@ bin/entry.o $(LUA_OBJS)
+	$(STRIP) $@
 	$(STRIP) $@
 
 # --- Test programs (source in tests/, binaries in bin/) ---

@@ -108,10 +108,17 @@ entry:
     movl    $(entry_pgdir - KERNBASE), %eax
     movl    %eax, %cr3
 
-    /* CR0 |= PG | WP */
+    /* CR0: enable paging + write-protect, plus configure x87 FPU.
+       Bit 31 (PG) | bit 16 (WP) | bit 5 (NE: native FP error reporting,
+       raises #MF instead of legacy IRQ13) | bit 1 (MP: monitor coproc,
+       so fwait honors TS). Bit 2 (EM: emulate FP, traps every FP op)
+       must be cleared so the 387 actually runs. We assume a 486DX or
+       above -- step (1) of the FPU-always-present plan. */
     movl    %cr0, %eax
-    orl     $0x80010000, %eax
+    andl    $0xfffffffb, %eax              /* clear EM (bit 2) */
+    orl     $0x80010022, %eax              /* set PG | WP | NE | MP */
     movl    %eax, %cr0
+    fninit                                 /* reset 387 to known state */
 
     /* Jump to a high-half address. Symbols resolve to their high VA. */
     movl    $relocated, %eax

@@ -73,6 +73,13 @@ struct proc {
                                           to call vga_exit_modex_to_text3
                                           so the kernel text console
                                           becomes visible again. */
+    /* x87 FPU state. fnsave/frstor on a 486 use 108 bytes ("FSAVE"
+       format -- 28-byte env + 80 bytes of register stack). Eagerly
+       saved on every sched()/scheduler() crossing; fpu_initialized
+       is cleared by allocproc() so the first run of a proc gets
+       fninit instead of restoring uninitialised garbage. */
+    uint8             fpu_state[108] __attribute__((aligned(4)));
+    int               fpu_initialized;
 };
 
 extern struct proc *curproc;

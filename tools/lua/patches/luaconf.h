@@ -1,10 +1,13 @@
 /*
- * luaconf.h for yw5os (i486, no FPU, freestanding).
+ * luaconf.h for yw5os (i486DX or above, freestanding, x87 FPU).
  *
  * Differences from stock:
- *   - LUA_32BITS: 32-bit int + float (less soft-float surface).
- *   - LUA_USE_C89: avoids snprintf-return-value assumptions, %a/%A,
- *     strtof/strtold variants.
+ *   - 32-bit int Lua integers, IEEE-754 double Lua numbers (native FPU).
+ *   - LUA_USE_C89: still on -- avoids %a/%A and strtold variants the
+ *     freestanding ulib snprintf doesn't implement. (l_sprintf is
+ *     redirected to our own formatter that does handle %g/%f/%e.)
+ *   - l_sprintf -> yw5os_lua_sprintf (knows how to format doubles).
+ *   - lua_str2number -> yw5os_lua_strtod (real double parser).
  *   - lua_getlocaledecpoint hard-wired to '.'.
  *   - LUA_PATH_DEFAULT / LUA_CPATH_DEFAULT point at yw5os paths.
  *   - luai_likely/luai_unlikely stripped of __builtin_expect (still works).
@@ -28,7 +31,7 @@
 #define LUA_FLOAT_LONGDOUBLE 3
 
 #define LUA_INT_TYPE        LUA_INT_INT
-#define LUA_FLOAT_TYPE      LUA_FLOAT_FLOAT
+#define LUA_FLOAT_TYPE      LUA_FLOAT_DOUBLE
 
 #define LUA_C89_NUMBERS     0
 
@@ -59,18 +62,18 @@
 #define lua_equal(L,a,b)             lua_compare(L,(a),(b),LUA_OPEQ)
 #define lua_lessthan(L,a,b)          lua_compare(L,(a),(b),LUA_OPLT)
 
-/* --- numbers: single precision float --- */
-#define LUA_NUMBER         float
-#define l_floatatt(n)      (FLT_##n)
-#define LUAI_UACNUMBER     double    /* vararg promotion type */
+/* --- numbers: IEEE-754 double, native x87 (486DX+ assumed) --- */
+#define LUA_NUMBER         double
+#define l_floatatt(n)      (DBL_##n)
+#define LUAI_UACNUMBER     double
 #define LUA_NUMBER_FRMLEN  ""
-#define LUA_NUMBER_FMT     "%.7g"
-#define LUA_NUMBER_FMT_N   "%.9g"
-#define l_mathop(op)       op##f
-/* Bypass ulib.c's stub strtof (fixed address in libc.so returns 0.0)
- * — lua_syshims.c provides a real parser under a unique name. */
-extern float yw5os_lua_strtof(const char *s, char **endp);
-#define lua_str2number(s,p) yw5os_lua_strtof((s), (p))
+#define LUA_NUMBER_FMT     "%.14g"
+#define LUA_NUMBER_FMT_N   "%.17g"
+#define l_mathop(op)       op
+/* ulib.c's strtod is a stub (libc.so, fixed address, returns 0.0).
+ * lua_syshims.c provides a real double parser under a unique name. */
+extern double yw5os_lua_strtod(const char *s, char **endp);
+#define lua_str2number(s,p) yw5os_lua_strtod((s), (p))
 #define l_floor(x)         (l_mathop(floor)(x))
 
 /* --- integers: int --- */
@@ -85,18 +88,32 @@ extern float yw5os_lua_strtof(const char *s, char **endp);
 #define LUA_UNSIGNED        unsigned LUAI_UACINT
 
 /* --- C89-ish shims --- */
-#define l_sprintf(s,sz,f,i)      snprintf(s,sz,f,i)
+/* l_sprintf goes through our wrapper -- it understands %g/%f/%e and
+ * delegates everything else to ulib's snprintf. ulib's snprintf alone
+ * has no float support, which is why this redirection exists. */
+extern int yw5os_lua_sprintf(char *s, int sz, const char *fmt, ...);
+#define l_sprintf(s,sz,f,...)    yw5os_lua_sprintf((s), (sz), (f), __VA_ARGS__)
 
-/* lua_strx2number is used by the lexer when the source says 0x... so
- * it must actually convert. Our libm-alike provides strtof which tries
- * hex. Alias to the normal strtof-based path. */
+/* lua_strx2number is used by the lexer for `0x...` numeric literals.
+ * Our strtod handles hex. */
 #define lua_strx2number(s,p)     lua_str2number(s,p)
 
-/* lua_number2strx emits hex (%a). Our snprintf doesn't do %a — but we
- * also have no soft-float double path. Provide a readable-ish textual
- * fallback so the library doesn't fail to link. */
+/* REPL line input. ulib's fgets has no echo or line editing, which is
+ * fine over the local console (kernel TTY does its own line discipline)
+ * but unusable over telnet -- telnetd negotiates char-at-a-time with
+ * server-side echo, so the server has to echo and handle backspace
+ * itself (compare bin/sh.c). yw5os_lua_readline is socket-aware. */
+struct lua_State;
+extern char *yw5os_lua_readline(char *buf, const char *prompt);
+#define lua_initreadline(L)              ((void)L)
+#define lua_readline(buff, prompt)       yw5os_lua_readline((buff), (prompt))
+#define lua_saveline(line)               ((void)line)
+#define lua_freeline(line)               ((void)line)
+
+/* %a (hex float) printing -- ulib's snprintf can't do %a, so we route
+ * through the same yw5os_lua_sprintf wrapper which implements it. */
 #define lua_number2strx(L,b,sz,f,n)  \
-    ((void)L, l_sprintf(b, sz, "%.7g", (LUA_NUMBER)(n)))
+    ((void)L, yw5os_lua_sprintf(b, sz, f, (LUAI_UACNUMBER)(n)))
 
 #define lua_pointer2str(b,sz,p)  l_sprintf(b,sz,"%p",p)
 

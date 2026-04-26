@@ -35,6 +35,8 @@ extern int           write(int fd, const void *buf, int n);
 extern int           read(int fd, void *buf, int n);
 extern int           lseek(int fd, int offset, int whence);
 extern int           usleep(unsigned int us);
+extern int           readraw(void);
+extern int           readraw_nb(void);
 extern unsigned int  uptime_us(void);
 extern void         *malloc(unsigned int);
 extern void          free(void *);
@@ -1086,6 +1088,35 @@ static const luaL_Reg audiodev_methods[] = {
     {NULL, NULL}
 };
 
+/* ---- kbd: raw keyboard read (for graphics-mode apps) ----
+ *
+ * In graphics mode the kernel TTY's cooked-mode echo writes to text
+ * VRAM at 0xB8000, which is invisible while Mode 13h is active. Apps
+ * that need per-character feedback (Lua REPL, on-screen prompts in
+ * games, etc.) bypass the line discipline and do their own echo. */
+
+static int l_kbd_getc(lua_State *L)
+{
+    int c = readraw();
+    if (c < 0) lua_pushnil(L);
+    else       lua_pushinteger(L, c);
+    return 1;
+}
+
+static int l_kbd_peek(lua_State *L)
+{
+    int c = readraw_nb();
+    if (c < 0) lua_pushnil(L);
+    else       lua_pushinteger(L, c);
+    return 1;
+}
+
+static const luaL_Reg kbd_funcs[] = {
+    {"getc", l_kbd_getc},
+    {"peek", l_kbd_peek},
+    {NULL, NULL}
+};
+
 static const luaL_Reg vga_funcs[] = {
     {"open",          l_vga_open},
     {"surface",       l_vga_surface},
@@ -1151,6 +1182,9 @@ int luaopen_yw5os(lua_State *L)
 
     luaL_newlib(L, audio_funcs);
     lua_setfield(L, -2, "audio");
+
+    luaL_newlib(L, kbd_funcs);
+    lua_setfield(L, -2, "kbd");
 
     return 1;
 }

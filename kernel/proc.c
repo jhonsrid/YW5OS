@@ -63,16 +63,17 @@ static struct proc *allocproc(void)
     if (!p)
         return 0;
 
-    p->state       = EMBRYO;
-    p->pid         = nextpid++;
-    p->killed      = 0;
-    p->chan        = 0;
-    p->parent      = 0;
-    p->pending_sig = 0;
-    p->in_signal   = 0;
-    p->fb_mapped   = 0;
-    p->name[0]     = 0;
-    p->cwd_remote[0] = 0;
+    p->state            = EMBRYO;
+    p->pid              = nextpid++;
+    p->killed           = 0;
+    p->chan             = 0;
+    p->parent           = 0;
+    p->pending_sig      = 0;
+    p->in_signal        = 0;
+    p->fb_mapped        = 0;
+    p->fpu_initialized  = 0;
+    p->name[0]          = 0;
+    p->cwd_remote[0]    = 0;
     for (int s = 0; s < NSIG; s++)
         p->sig_handlers[s] = SIG_DFL;
     for (int f = 0; f < NOFILE; f++)
@@ -163,8 +164,21 @@ void scheduler(void)
             switchuvm(p);
             p->state = RUNNING;
 
+            /* Load p's x87 state. First time a proc runs there's
+               nothing to restore -- fninit gives it a clean FPU. */
+            if (p->fpu_initialized) {
+                __asm__ volatile("frstor %0" : : "m"(p->fpu_state));
+            } else {
+                __asm__ volatile("fninit");
+                p->fpu_initialized = 1;
+            }
+
             swtch(&scheduler_ctx, p->context);
 
+            /* Symmetric save happens inside the proc's sched() before
+               it swtch'd back here, so the FPU now holds whatever p
+               left in it. The scheduler itself never executes FP, so
+               we leave it as-is until the next pick loads its proc. */
             switchuvm(0);
             curproc = 0;
             found = 1;
@@ -184,7 +198,14 @@ void sched(void)
 {
     if (curproc->state == RUNNING)
         panic("sched: still running");
+    /* Save x87 state of the proc giving up the CPU. fnsave dumps the
+       full 108-byte FSAVE image and re-initialises the FPU; on resume
+       below, frstor reloads it bit-for-bit. fwait pairs with fnsave
+       to flush any pending unmasked exceptions before save. */
+    __asm__ volatile("fnsave %0; fwait" : "=m"(curproc->fpu_state));
+    curproc->fpu_initialized = 1;
     swtch(&curproc->context, scheduler_ctx);
+    __asm__ volatile("frstor %0" : : "m"(curproc->fpu_state));
 }
 
 void yield(void)
