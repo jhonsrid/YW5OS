@@ -4,8 +4,8 @@
 -- destructible terrain. Each turn you enter angle (0-180, degrees from
 -- horizontal pointing toward the opponent) and velocity (1-200), the
 -- banana flies in a parabolic arc with wind-induced horizontal drift.
--- Hits on the opposing gorilla score; first to 3 wins. Hits on
--- buildings carve craters into the terrain.
+-- First hit on the opposing gorilla wins. Building hits carve craters
+-- into the terrain. Hitting the sun ends your turn (no scoring).
 --
 -- Run with: lua /scripts/gorillas.lua
 
@@ -130,7 +130,7 @@ opl3.voice{                                     -- ch 4: gorilla hit (big boom)
 
 local function snd_launch()       opl3.note(0, 72) end   -- C5 pluck
 local function snd_fly_start()    opl3.note(1, 50) end   -- D3 sustained
-local function snd_fly_stop()     opl3.keyoff(1)    end
+local function snd_fly_stop()     opl3.keyoff(1)   end
 local function snd_hit_building() opl3.note(2, 36) end   -- C2 low boom
 local function snd_hit_sun()      opl3.note(3, 96) end   -- C7 bright
 local function snd_hit_gorilla()  opl3.note(4, 30) end   -- F#1 deep boom
@@ -196,27 +196,26 @@ local scene = {}
 local function render(prompt, entered)
     back:fill(SKY)
 
-    -- Sun (decorative). Switches to a disgruntled "X eyes" + frown
-    -- when scene.sun_ouch is set (banana hit the sun this turn).
-    back:circle(W // 2, 24, 10, SUN, true)
+    -- Sun. Switches to "X eyes + frown" while scene.sun_ouch is set
+    -- (banana hit the sun this turn).
+    local SX, SY = W // 2, 24
+    back:circle(SX, SY, 10, SUN, true)
     if scene.sun_ouch then
-        -- X eyes
-        back:pixel(W // 2 - 4, 21, SUN_DOT)
-        back:pixel(W // 2 - 2, 23, SUN_DOT)
-        back:pixel(W // 2 - 4, 23, SUN_DOT)
-        back:pixel(W // 2 - 2, 21, SUN_DOT)
-        back:pixel(W // 2 + 2, 21, SUN_DOT)
-        back:pixel(W // 2 + 4, 23, SUN_DOT)
-        back:pixel(W // 2 + 2, 23, SUN_DOT)
-        back:pixel(W // 2 + 4, 21, SUN_DOT)
-        -- Frown (upside-down arc)
-        back:hline(W // 2 - 2, 28, 5, SUN_DOT)
-        back:pixel(W // 2 - 3, 27, SUN_DOT)
-        back:pixel(W // 2 + 3, 27, SUN_DOT)
+        -- Mirrored X eyes.
+        for _, dx in ipairs({-4, 4}) do
+            back:pixel(SX + dx,     21, SUN_DOT)
+            back:pixel(SX + dx,     23, SUN_DOT)
+            back:pixel(SX + dx - 2 * (dx > 0 and 1 or -1), 21, SUN_DOT)
+            back:pixel(SX + dx - 2 * (dx > 0 and 1 or -1), 23, SUN_DOT)
+        end
+        -- Frown (upside-down arc).
+        back:hline(SX - 2, 28, 5, SUN_DOT)
+        back:pixel(SX - 3, 27, SUN_DOT)
+        back:pixel(SX + 3, 27, SUN_DOT)
     else
-        back:pixel(W // 2 - 3, 22, SUN_DOT)
-        back:pixel(W // 2 + 3, 22, SUN_DOT)
-        back:hline(W // 2 - 2, 28, 5, SUN_DOT)
+        back:pixel(SX - 3, 22, SUN_DOT)
+        back:pixel(SX + 3, 22, SUN_DOT)
+        back:hline(SX - 2, 28, 5, SUN_DOT)
     end
 
     -- Buildings + windows.
@@ -343,31 +342,35 @@ end
 
 -- ---- physics / collision ---------------------------------------
 
--- Returns the kind of collision and (for gorilla) the index.
---   "sky"      -- background, no collision
---   "building" -- terrain pixel
---   "gorilla", i
---   "sun"      -- banana hit the sun (no scoring, but funny)
---   "oob"      -- left/right/below screen
+-- probe() return codes. Integer constants are cheaper than string
+-- compares and a typo at a use site becomes a runtime error rather
+-- than a silently-false comparison.
+local HIT_SKY      = 0
+local HIT_OOB      = 1
+local HIT_BUILDING = 2
+local HIT_GORILLA  = 3
+local HIT_SUN      = 4
+
 local SUN_X, SUN_Y, SUN_R = W // 2, 24, 10
-local function probe(bx, by, gorillas)
-    if bx < 0 or bx >= W or by >= H then return "oob" end
-    -- Sun: proximity check against centre (avoids issues with the
-    -- sun's drawn "face" pixels confusing pixel-readback).
+
+local function probe(bx, by)
+    if bx < 0 or bx >= W or by >= H then return HIT_OOB end
+    -- Sun: proximity check (avoids the drawn face pixels confusing
+    -- pixel-readback).
     local dxs, dys = bx - SUN_X, by - SUN_Y
     if dxs * dxs + dys * dys <= SUN_R * SUN_R then
-        return "sun"
+        return HIT_SUN
     end
-    for i, g in ipairs(gorillas) do
+    for i, g in ipairs(scene.gorillas) do
         if g.alive and bx >= g.x and bx < g.x + SW
                    and by >= g.y and by < g.y + SH then
-            return "gorilla", i
+            return HIT_GORILLA, i
         end
     end
-    if by < 0 then return "sky" end
+    if by < 0 then return HIT_SKY end
     local p = back:get(bx, by)
-    if p == SKY or p == BANANA then return "sky" end
-    return "building"
+    if p == SKY or p == BANANA then return HIT_SKY end
+    return HIT_BUILDING
 end
 
 local function explosion_anim(cx, cy)
@@ -382,17 +385,21 @@ local function explosion_anim(cx, cy)
     render()
 end
 
--- Animate banana flight; returns "p1_dead", "p2_dead", or "miss".
+-- fly() return codes. Same rationale as the HIT_* constants above.
+local RES_MISS    = 0
+local RES_P1_DEAD = 1
+local RES_P2_DEAD = 2
+
+-- Animate banana flight; returns one of RES_*.
 -- Each "frame" of physics covers dt seconds of motion, but the actual
--- displacement (vx*dt, vy*dt) can easily exceed 4 pixels at common
--- velocities -- one probe per frame would tunnel through narrow walls
--- (the issue with "fires upward through buildings"). We sample along
--- the chord from old to new position in 1-pixel substeps so any solid
--- pixel in the path counts as a hit.
-local function fly(buildings, craters, gorillas, wind, scores, x0, y0, vx, vy)
+-- displacement (vx*dt, vy*dt) can easily exceed a pixel at common
+-- velocities -- one probe per frame would tunnel through narrow walls.
+-- We sample along the chord from old to new position in 1-pixel
+-- substeps so any solid pixel in the path counts as a hit.
+local function fly(x0, y0, vx, vy)
     local x, y = x0, y0
-    local dt = 0.05
-    local g  = 9.8 * 2     -- softer gravity so angle has visible influence
+    local dt = 0.08             -- larger dt = faster real-time flight
+    local gravity = 9.8 * 2     -- softer than 1g; angle has visible influence
     local pacer = vga.pacer(30)
     local steps_clear = 0
     local banana_frame = 0
@@ -401,54 +408,51 @@ local function fly(buildings, craters, gorillas, wind, scores, x0, y0, vx, vy)
     while true do
         local nx = x + vx * dt
         local ny = y + vy * dt
-        vy = vy + g * dt
-        vx = vx + wind * 0.3 * dt
-        -- Number of substeps so each step is ~1 px.
+        vy = vy + gravity * dt
+        vx = vx + scene.wind * 0.3 * dt
         local dx, dy = nx - x, ny - y
-        local dist = math.sqrt(dx * dx + dy * dy)
-        local substeps = math.max(1, math.ceil(dist))
+        local substeps = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy)))
         local hit_kind, hit_who, hit_x, hit_y
         for k = 1, substeps do
             local t = k / substeps
-            local sx = x + dx * t
-            local sy = y + dy * t
-            local bx, by = math.floor(sx + 0.5), math.floor(sy + 0.5)
-            local kind, who = probe(bx, by, gorillas)
-            if kind == "oob" then snd_fly_stop(); return "miss" end
-            if (kind == "gorilla" or kind == "building" or kind == "sun")
+            local bx = math.floor(x + dx * t + 0.5)
+            local by = math.floor(y + dy * t + 0.5)
+            local kind, who = probe(bx, by)
+            if kind == HIT_OOB then snd_fly_stop(); return RES_MISS end
+            if (kind == HIT_GORILLA or kind == HIT_BUILDING or kind == HIT_SUN)
                and steps_clear > 4 then
                 hit_kind, hit_who, hit_x, hit_y = kind, who, bx, by
                 break
             end
-            if kind == "sky" then steps_clear = steps_clear + 1 end
+            if kind == HIT_SKY then steps_clear = steps_clear + 1 end
         end
-        if hit_kind == "gorilla" then
-            snd_fly_stop()
-            snd_hit_gorilla()
-            gorillas[hit_who].alive = false
+        if hit_kind == HIT_GORILLA then
+            snd_fly_stop(); snd_hit_gorilla()
+            scene.gorillas[hit_who].alive = false
             explosion_anim(hit_x, hit_y)
-            return hit_who == 1 and "p1_dead" or "p2_dead"
-        elseif hit_kind == "sun" then
-            snd_fly_stop()
-            snd_hit_sun()
+            return hit_who == 1 and RES_P1_DEAD or RES_P2_DEAD
+        elseif hit_kind == HIT_SUN then
+            snd_fly_stop(); snd_hit_sun()
             scene.banana   = nil
             scene.sun_ouch = true
             scene.msg      = "Ouch!  You hit the sun -- turn ends"
             render()
-            for _ = 1, 80000 do end       -- brief hold so the ouch is visible
-            return "miss"
-        elseif hit_kind == "building" then
-            snd_fly_stop()
-            snd_hit_building()
-            craters[#craters + 1] = {x = hit_x, y = hit_y, r = 8}
+            for _ = 1, 8 do pacer:wait() end   -- ~270 ms hold
+            return RES_MISS
+        elseif hit_kind == HIT_BUILDING then
+            snd_fly_stop(); snd_hit_building()
+            scene.craters[#scene.craters + 1] = {x = hit_x, y = hit_y, r = 8}
             explosion_anim(hit_x, hit_y)
-            return "miss"
+            return RES_MISS
         end
         x, y = nx, ny
-        local bx, by = math.floor(x + 0.5), math.floor(y + 0.5)
         banana_frame = banana_frame + 1
-        scene.banana = {x = bx, y = by, frame = banana_frame}
-        scene.msg    = "Banana in flight..."
+        scene.banana = {
+            x = math.floor(x + 0.5),
+            y = math.floor(y + 0.5),
+            frame = banana_frame,
+        }
+        scene.msg = "Banana in flight..."
         render()
         pacer:wait()
     end
@@ -461,12 +465,12 @@ math.randomseed(os.time() + os.clock() * 1000)
 local scores = {0, 0}
 local current = 1
 
+-- Best-of-1: outer loop exits as soon as one player has scored a hit.
 while scores[1] < 1 and scores[2] < 1 do
     scene.buildings = generate_buildings()
     scene.craters   = {}
     scene.gorillas  = place_gorillas(scene.buildings)
     scene.wind      = math.random(-12, 12)
-    scene.scores    = scores
     scene.banana    = nil
 
     while scene.gorillas[1].alive and scene.gorillas[2].alive do
@@ -476,8 +480,8 @@ while scores[1] < 1 and scores[2] < 1 do
         scene.msg      = "Player " .. current .. "'s turn"
         render()
 
-        -- Drain any stale keystrokes the user pressed during the
-        -- previous banana flight; otherwise prompts race past invisibly.
+        -- Drain stale keystrokes from the previous flight so prompts
+        -- don't race past invisibly.
         while kbd.peek() do end
 
         local angle    = ask_number(string.format("P%d angle: ",    current), 0, 180, 45)
@@ -488,22 +492,17 @@ while scores[1] < 1 and scores[2] < 1 do
         local vx  = velocity * math.cos(rad) * dir
         local vy  = -velocity * math.sin(rad)
 
-        local g = scene.gorillas[current]
-        local x0 = g.x + SW // 2 + 6 * dir
-        local y0 = g.y - 1
+        local gor = scene.gorillas[current]
+        local x0  = gor.x + SW // 2 + 6 * dir
+        local y0  = gor.y - 1
 
-        local res = fly(scene.buildings, scene.craters, scene.gorillas,
-                        scene.wind, scores, x0, y0, vx, vy)
-
-        if res == "p1_dead" then
-            scores[2] = scores[2] + 1
-        elseif res == "p2_dead" then
-            scores[1] = scores[1] + 1
+        local res = fly(x0, y0, vx, vy)
+        if     res == RES_P1_DEAD then scores[2] = scores[2] + 1
+        elseif res == RES_P2_DEAD then scores[1] = scores[1] + 1
         end
 
         current = (current == 1) and 2 or 1
     end
-
 end
 
 local winner = (scores[1] >= 1) and 1 or 2
