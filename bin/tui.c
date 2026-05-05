@@ -67,11 +67,16 @@ void tui_flush(void)
     }
 }
 
-void tui_init(void)
+void tui_open(void)
 {
     term_init();
     tui_interactive = (term_mode() == TERM_CONSOLE);
     tui_bufpos = 0;
+}
+
+void tui_init(void)
+{
+    tui_open();
     tui_clear();
     tui_hide_cursor();
     tui_flush();
@@ -135,6 +140,32 @@ void tui_puts(const char *s)
 void tui_putc(int ch)
 {
     tui_bufputc(ch);
+}
+
+void tui_putn(const char *s, int n)
+{
+    if (n > 0) tui_bufput(s, n);
+}
+
+void tui_cr(void)
+{
+    tui_bufputc('\r');
+}
+
+void tui_left(int n)
+{
+    if (n <= 0) return;
+    char tmp[12];
+    snprintf(tmp, sizeof(tmp), "\x1b[%dD", n);
+    tui_bufputs(tmp);
+}
+
+void tui_right(int n)
+{
+    if (n <= 0) return;
+    char tmp[12];
+    snprintf(tmp, sizeof(tmp), "\x1b[%dC", n);
+    tui_bufputs(tmp);
 }
 
 void tui_write(int row, int col, const char *s)

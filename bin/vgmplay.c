@@ -224,6 +224,12 @@ static void show_progress(void)
     fmt_mmss(total_samples / 44100, to);
     printf("\r  %s / %s  [%s]   ",
            el, to, paused ? "paused " : "playing");
+    /* ulib stdout doesn't flush on '\n' (and we don't even emit one);
+       without an explicit flush, status updates sit in the userspace
+       buffer until it fills, so a fresh song's "0:00" line lags by up
+       to ~STDIO_BUFSIZ bytes -- nearly a second on a track with no
+       other output. */
+    fflush(stdout);
 }
 
 /* ---- Input polling ----------------------------------------------- */
@@ -528,6 +534,13 @@ static int play_one(const char *path, const char *display_name)
     rpos = rlen = 0;
 
     deadline = uptime_us();
+
+    /* Paint the initial "0:00 / m:ss [playing]" status before the
+       main loop spins. Otherwise the first show_progress() doesn't
+       fire until step_one() returns a non-zero wait, which lags
+       behind whatever stretch of zero-wait register-writes opens
+       the file -- often a noticeable fraction of a second. */
+    show_progress();
 
     while (!quit_flag && !skip_flag && !prev_flag) {
         poll_keys();

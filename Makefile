@@ -304,6 +304,7 @@ DISK_SPT  = 17
 DISK_SECTORS = 83640
 
 disk.img: $(BOOT)/boot1.bin $(BOOT)/boot2-disk.bin kernel.elf fs.img
+	@rm -f $@
 	@dd if=/dev/zero of=$@ bs=512 count=$(DISK_SECTORS) status=none
 	dd if=$(BOOT)/boot1.bin       of=$@ conv=notrunc status=none
 	dd if=$(BOOT)/boot2-disk.bin  of=$@ conv=notrunc bs=512 seek=1 status=none

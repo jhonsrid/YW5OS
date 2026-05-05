@@ -60,12 +60,23 @@
 #define TUI_COLS 80
 #define TUI_ROWS 25
 
-/* Initialise the TUI: enter raw keyboard mode, clear screen,
- * hide the cursor. Call tui_end() before exiting. */
+/* Full-screen initialisation: enter raw keyboard mode, clear the
+ * screen, hide the cursor. Pair with tui_end() before exiting.
+ * Use this for apps that take over the whole terminal (edit, menus,
+ * dialogs). For inline drawing (pager updates, status redraws,
+ * line editors) call tui_open() instead — same buffered output
+ * machinery without the screen-takeover. */
 void tui_init(void);
 
+/* Lightweight initialisation: detect terminal mode and reset the
+ * output buffer, but don't clear the screen or hide the cursor.
+ * Safe to mix with regular printf/write to fd 1, as long as buffered
+ * output is flushed via tui_flush() before any direct write. */
+void tui_open(void);
+
 /* Restore the console to normal: show cursor, reset colours,
- * clear screen. */
+ * clear screen. Symmetric counterpart to tui_init(); not needed
+ * after tui_open(). */
 void tui_end(void);
 
 /* Move the cursor to (row, col), 0-based. */
@@ -93,6 +104,17 @@ void tui_puts(const char *s);
 
 /* Write a single character. */
 void tui_putc(int ch);
+
+/* Write `n` raw bytes (no NUL terminator required). */
+void tui_putn(const char *s, int n);
+
+/* Carriage return: move cursor to column 0 of the current row. */
+void tui_cr(void);
+
+/* Move the cursor left/right by `n` columns. n<=0 is a no-op.
+ * Emitted as a single CSI sequence rather than n separate steps. */
+void tui_left(int n);
+void tui_right(int n);
 
 /* Flush buffered output to the screen. Call once per frame after
  * all drawing is done. All tui_* output functions write to an

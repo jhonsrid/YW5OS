@@ -17,6 +17,7 @@
  */
 
 #include "ulib.h"
+#include "tui.h"
 
 static int mode;  /* TERM_PIPE, TERM_CONSOLE, or TERM_SOCKET */
 
@@ -40,8 +41,10 @@ show(int fd, const char *name)
 
     /* Clear the screen so the file always starts at the top
        regardless of where the cursor was when more was launched. */
-    if (mode == TERM_CONSOLE)
-        write(1, "\f", 1);
+    if (mode == TERM_CONSOLE) {
+        tui_clear();
+        tui_flush();
+    }
 
     if (name) {
         printf("=== %s ===\n", name);
@@ -74,11 +77,14 @@ show(int fd, const char *name)
             if (newline && mode != TERM_PIPE) {
                 lines++;
                 if (lines >= screen_lines) {
-                    write(1, &buf[i + 1 - run], run);
+                    tui_putn(&buf[i + 1 - run], run);
+                    tui_puts("--more--");
+                    tui_flush();
                     run = 0;
-                    write(1, "--more--", 8);
                     int c = read_keypress();
-                    write(1, "\r        \r", 10);
+                    tui_cr();
+                    tui_clrtoeol();
+                    tui_flush();
                     if (c < 0 || c == 4 || c == 'q' || c == 'Q')
                         return 1;
                     if (c == ' ')
@@ -89,15 +95,17 @@ show(int fd, const char *name)
                 }
             }
         }
-        if (run > 0)
-            write(1, &buf[n - run], run);
+        if (run > 0) {
+            tui_putn(&buf[n - run], run);
+            tui_flush();
+        }
     }
     return 0;
 }
 
 int main(int argc, char **argv)
 {
-    term_init();
+    tui_open();
     mode = term_mode();
 
     /* Screen size from environment, with sane fallbacks. */

@@ -7,6 +7,7 @@
  */
 
 #include "ulib.h"
+#include "tui.h"
 
 #define MAX_PROCS 64
 
@@ -23,6 +24,7 @@ int main(int argc, char **argv)
     (void)argc; (void)argv;
 
     signal(SIGINT, on_sigint);
+    tui_open();
 
     struct ps_entry prev[MAX_PROCS];
     int nprev = ps(prev, MAX_PROCS);
@@ -66,7 +68,8 @@ int main(int argc, char **argv)
         uint32 idle_pct = 100 - (total_busy * 100) / elapsed_ticks;
         if (total_busy > elapsed_ticks) idle_pct = 0;
 
-        printf("\x1b[2J\x1b[H");
+        tui_clear();
+        tui_flush();
         printf("  PID  STATE   CPU%%  MEM(K) NAME\n");
         printf("  ---  ------  ----  ------ ----\n");
         printf("    0  idle    %3u%%         [kernel]\n", idle_pct);
@@ -74,7 +77,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < ncur; i++) {
             uint32 pct = (deltas[i] * 100) / elapsed_ticks;
             if (pct > 100) pct = 100;
-            printf("  %3d  %s  %3u%%  %5u  %s\n",
+            printf("  %3d  %-6s  %3u%%  %5u  %s\n",
                    cur[i].pid,
                    statename(cur[i].state),
                    pct,

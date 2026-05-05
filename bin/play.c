@@ -105,6 +105,11 @@ static void status_line(unsigned int total_sec)
     fmt_mmss((unsigned int)elapsed, el);
     fmt_mmss(total_sec, to);
     printf("\r  %s / %s  [%s]   ", el, to, paused ? "paused " : "playing");
+    /* ulib stdout is fully buffered (no '\n' flush), and our status
+       line uses '\r' instead of '\n', so without this the next
+       refresh -- and any user-visible "0:00" at start -- would sit in
+       the buffer for up to STDIO_BUFSIZ bytes. */
+    fflush(stdout);
 }
 
 /* Seek to byte offset within the data block, clipped to [0, data_size].

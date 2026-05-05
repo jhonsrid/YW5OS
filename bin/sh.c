@@ -12,6 +12,7 @@
  */
 
 #include "ulib.h"
+#include "tui.h"
 
 #define MAXARGS 64
 #define MAXLINE 256
@@ -125,17 +126,12 @@ static char *try_complete(char *buf, int *pp, int max);
 static void cooked_redraw(const char *prompt, const char *buf,
                           int len, int cur)
 {
-    write(1, "\r", 1);
-    write(1, prompt, strlen(prompt));
-    write(1, buf, len);
-    write(1, "\x1b[K", 3);      /* clear to end of line */
-    /* Move cursor back to the right position. */
-    int back = len - cur;
-    if (back > 0) {
-        char esc[12];
-        int n = snprintf(esc, sizeof(esc), "\x1b[%dD", back);
-        write(1, esc, n);
-    }
+    tui_cr();
+    tui_puts(prompt);
+    tui_putn(buf, len);
+    tui_clrtoeol();
+    tui_left(len - cur);
+    tui_flush();
 }
 
 static int is_whitespace(char c);   /* defined further down */
@@ -556,14 +552,16 @@ readline(char *buf, int max)
             if (c3 == 'C') {    /* Right arrow */
                 if (pos < len) {
                     pos++;
-                    write(1, "\x1b[C", 3);
+                    tui_right(1);
+                    tui_flush();
                 }
                 continue;
             }
             if (c3 == 'D') {    /* Left arrow */
                 if (pos > 0) {
                     pos--;
-                    write(1, "\x1b[D", 3);
+                    tui_left(1);
+                    tui_flush();
                 }
                 continue;
             }
@@ -603,8 +601,8 @@ readline(char *buf, int max)
             len++;
             buf[len] = 0;
             if (pos == len) {
-                char ch = (char)c;
-                write(1, &ch, 1);
+                tui_putc(c);
+                tui_flush();
             } else {
                 cooked_redraw(prompt, buf, len, pos);
             }
@@ -1324,12 +1322,13 @@ int main(int argc, char **argv)
     if (!getenv("PATH"))  setenv("PATH", "/bin");
     if (!getenv("HOME"))  setenv("HOME", "/");
 
-    /* term_getc() routes input correctly for both console (raw kbd)
-       and socket/pipe (read+CRLF folding). `interactive` stays as a
-       flag for things that genuinely care about being on the local
-       VGA console -- foreground-pid reclaim and cursor visibility --
-       not as an input-path selector. */
-    term_init();
+    /* tui_open() initialises term_getc()'s mode detection and the
+       shared output buffer used by cooked_redraw, without taking
+       over the screen. `interactive` stays as a flag for things that
+       genuinely care about being on the local VGA console --
+       foreground-pid reclaim and cursor visibility -- not as an
+       input-path selector. */
+    tui_open();
     struct stat st0;
     interactive = (fstat(0, &st0) == 0 && st0.type == T_DEVICE);
 
@@ -1340,8 +1339,10 @@ int main(int argc, char **argv)
     signal(SIGINT, SIG_IGN);
 
     /* Ensure the remote terminal shows a cursor. */
-    if (!interactive)
-        write(1, "\x1b[?25h", 6);
+    if (!interactive) {
+        tui_show_cursor();
+        tui_flush();
+    }
 
     /* Display welcome message on first start. */
     {
