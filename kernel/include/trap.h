@@ -137,5 +137,7 @@ struct trapframe {
 #define SYS_diskrw    62
 #define SYS_readkimg  63
 #define SYS_reclaimkimg 64
+#define SYS_fbpalette 65
+#define SYS_kbd_releases 66
 
 void trap(struct trapframe *tf);

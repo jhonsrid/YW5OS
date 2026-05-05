@@ -236,9 +236,38 @@ int fwrite(const void *ptr, int size, int nmemb, FILE *f)
     const char *p = (const char *)ptr;
     int total = size * nmemb;
     int done = 0;
+
+    if (!(f->flags & _F_WRITE)) return 0;
+
+    /* Unbuffered stream: skip the per-byte fputc loop and write the
+     * whole block in one syscall. (fprintf -> fwrite -> 19 syscalls
+     * per log line was costing ~600 ms of disk I/O per fprintf when
+     * stderr/log was redirected to a file.) */
+    if (!f->buf || f->bufsiz == 0) {
+        while (done < total) {
+            int got = write(f->fd, p + done, total - done);
+            if (got <= 0) { f->flags |= _F_ERR; break; }
+            done += got;
+        }
+        return done / size;
+    }
+
+    /* Buffered stream: fill the buffer in bulk via memcpy, flush
+     * when full. We deliberately skip line-buffering ('\n' flush)
+     * for fwrite -- a binary save would otherwise trigger one disk
+     * commit per such byte. fputc still line-flushes for callers
+     * who want it (printf via vformat). */
     while (done < total) {
-        if (fputc(p[done], f) == EOF) break;
-        done++;
+        int avail = f->bufsiz - f->wpos;
+        if (avail <= 0) {
+            if (fflush(f) < 0) { f->flags |= _F_ERR; break; }
+            avail = f->bufsiz;
+        }
+        int chunk = total - done;
+        if (chunk > avail) chunk = avail;
+        memcpy(f->buf + f->wpos, p + done, chunk);
+        f->wpos += chunk;
+        done += chunk;
     }
     return done / size;
 }

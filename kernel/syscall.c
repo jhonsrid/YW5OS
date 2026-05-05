@@ -1030,6 +1030,11 @@ void syscall(struct trapframe *tf)
             uint32 target = next - 500;
             while ((int32)(uptime_us() - target) < 0) {
                 if (curproc->killed || curproc->pending_sig) break;
+                /* sti before yield -- yield's cli persists across the
+                   context switch; without this the timer IRQ stays
+                   masked, ticks freezes, uptime_us is clamped to
+                   last_us, and the loop never exits. */
+                sti();
                 yield();
             }
         }
@@ -1162,6 +1167,13 @@ void syscall(struct trapframe *tf)
         if (!proc_has_console()) { tf->eax = (uint32)-1; break; }
         tf->eax = (uint32)console_readraw_nb();
         break;
+    case SYS_kbd_releases: {
+        if (!proc_has_console()) { tf->eax = (uint32)-1; break; }
+        extern void console_want_releases(int on);
+        console_want_releases((int)A0(tf));
+        tf->eax = 0;
+        break;
+    }
     case SYS_setfgpid:
         if (!proc_has_console()) { tf->eax = (uint32)-1; break; }
         console_set_fg((int)A0(tf));
@@ -1503,34 +1515,14 @@ fbmap_done:
             break;
         }
 
-        static uint32 last_vblank;
-        const uint32 period_us = 14286;     /* ~1/70 s, Mode 13h */
-
-        sti();
-
-        uint32 now = uptime_us();
-        uint32 next = last_vblank + period_us;
-        if ((int32)(next - now) > 1000) {
-            uint32 target = next - 500;
-            while ((int32)(uptime_us() - target) < 0) {
-                if (curproc->killed || curproc->pending_sig) break;
-                yield();
-            }
-        }
-
+        /* Skip the vsync wait. The pre-sleep + vretrace busy-wait
+           cost several ms per frame on slower CPUs / under emulators
+           that don't drive port 0x3DA bit 3 the way real silicon
+           does, and the speed hit is more painful than the tearing
+           it avoids -- DOS Doom didn't vsync either. Apps that need
+           tear-free output (e.g. the bounce demo) can call fbvsync
+           explicitly before fbpresent. */
         cli();
-
-        /* Lock to the rising vretrace edge. Both spins are bounded
-           by one full frame so an emulator that doesn't drive bit 3
-           can't hang us. */
-        uint32 deadline = uptime_us() + period_us + 1000;
-        while ((inb(0x3DA) & 0x08) != 0) {
-            if ((int32)(uptime_us() - deadline) >= 0) break;
-        }
-        deadline = uptime_us() + period_us + 1000;
-        while ((inb(0x3DA) & 0x08) == 0) {
-            if ((int32)(uptime_us() - deadline) >= 0) break;
-        }
 
         /* Blit src[y..y+h, x..x+w] → fb[y..y+h, x..x+w] row by row.
            Both src and the LFB are user mappings of curproc, so
@@ -1542,8 +1534,6 @@ fbmap_done:
                     src + row * VGA_MODE13_WIDTH + x,
                     w);
         }
-
-        last_vblank = uptime_us();
 
         sti();
         tf->eax = 0;
@@ -1584,6 +1574,24 @@ fbmap_done:
         struct file *f0 = curproc->ofile[0];
         if (f0 && f0->type == FD_SOCKET)
             tcp_set_tty_pid((struct tcb *)f0->ip, tpid);
+        tf->eax = 0;
+        break;
+    }
+    case SYS_fbpalette: {
+        /* fbpalette(rgb) -- upload a 256-entry RGB palette to the VGA
+           DAC. `rgb` points to 768 user-space bytes (R0,G0,B0,...,R255,
+           G255,B255), each channel 0..255 (8-bit; the DAC scales to 6).
+           Required for apps that ship their own palette.
+           Process must already have the FB mapped. */
+        if (!curproc->fb_mapped) { tf->eax = (uint32)-1; break; }
+        const uint8 *urgb = (const uint8 *)A0(tf);
+        if (!useraddr_ok((uint32)urgb) ||
+            !useraddr_ok((uint32)urgb + 768 - 1)) {
+            tf->eax = (uint32)-1;
+            break;
+        }
+        extern void vga_palette_load_rgb(const uint8 *rgb);
+        vga_palette_load_rgb(urgb);
         tf->eax = 0;
         break;
     }

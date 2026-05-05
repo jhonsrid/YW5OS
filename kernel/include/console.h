@@ -3,6 +3,7 @@
 #include "types.h"
 
 void console_intr(int c);
+void console_intr_release(const char *seq);  /* emit 0xFE,seq... if rawmode */
 int  console_readraw(void);
 int  console_readraw_nb(void);
 void console_set_fg(int pid);

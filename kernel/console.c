@@ -25,6 +25,7 @@ static struct {
     uint32 w;
     uint32 e;
     int    rawmode;
+    int    want_releases;   /* opt-in: emit 0xFE,seq for key-up */
 } cons;
 
 /* PID of the foreground process for routing terminal signals. The
@@ -105,8 +106,11 @@ int consoleread(int user, char *dst, int n)
 int console_readraw(void)
 {
     cons.rawmode = 1;
-    if (curproc)
+    if (curproc) {
+        if (console_fg_pid != curproc->pid)
+            cons.want_releases = 0;     /* new owner -- opts in if it wants */
         console_fg_pid = curproc->pid;
+    }
     /* Bail out on a pending signal before consuming any input --
        sendsig flips the proc back to RUNNABLE but doesn't wake the
        channel, so without this the loop would re-sleep and then
@@ -119,7 +123,11 @@ int console_readraw(void)
     }
     if (curproc && (curproc->killed || curproc->pending_sig))
         return -1;
-    int c = cons.buf[cons.r % INPUT_BUF];
+    /* Zero-extend: cons.buf is char[], which is signed on this
+       toolchain. Without the cast, a 0xFE / 0xFF byte returns as
+       -1 / -2, indistinguishable from the "no input" / signal
+       sentinels callers test for. */
+    int c = (unsigned char)cons.buf[cons.r % INPUT_BUF];
     cons.r++;
     if (cons.w < cons.r)
         cons.w = cons.r;
@@ -132,15 +140,48 @@ int console_readraw(void)
 int console_readraw_nb(void)
 {
     cons.rawmode = 1;
-    if (curproc)
+    if (curproc) {
+        if (console_fg_pid != curproc->pid)
+            cons.want_releases = 0;
         console_fg_pid = curproc->pid;
+    }
     if (cons.r == cons.e)
         return -1;
-    int c = cons.buf[cons.r % INPUT_BUF];
+    int c = (unsigned char)cons.buf[cons.r % INPUT_BUF];
     cons.r++;
     if (cons.w < cons.r)
         cons.w = cons.r;
     return c;
+}
+
+/* Push a key-release event into the raw input stream as the
+   marker byte 0xFE followed by exactly the byte sequence the
+   matching press would have emitted (a single byte for ASCII
+   keys, "ESC [ X" for arrow keys, etc.). The consumer reads 0xFE
+   as "next key sequence is a release". No-op unless the current
+   reader has opted in via console_want_releases(1) -- the shell
+   uses rawmode for line editing too but doesn't understand 0xFE,
+   so emitting unconditionally would let release bytes (notably
+   '\n' from Enter-up) get reinterpreted as fresh keypresses. */
+void console_intr_release(const char *seq)
+{
+    if (!cons.want_releases) return;
+    int n = 1;
+    for (const char *p = seq; *p; p++) n++;
+    if (cons.e - cons.r + n > INPUT_BUF) return;
+    cons.buf[cons.e++ % INPUT_BUF] = 0xFE;
+    for (const char *p = seq; *p; p++)
+        cons.buf[cons.e++ % INPUT_BUF] = (unsigned char)*p;
+    wakeup(&cons.r);
+}
+
+/* Opt-in for full key-up event delivery. Flag persists for the
+   calling process: it gets cleared automatically when foreground
+   ownership transfers to a different PID, so callers don't have 
+   to remember to restore the default. */
+void console_want_releases(int on)
+{
+    cons.want_releases = on ? 1 : 0;
 }
 
 void console_intr(int c)

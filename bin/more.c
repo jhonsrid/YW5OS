@@ -5,11 +5,11 @@
  * next line, Space for the next page, q to quit. Without arguments,
  * reads stdin.
  *
- * Terminal detection:
- *   stdout is the kernel console  -> raw keystrokes via readraw()
- *   stdout is a socket (telnetd)  -> line-buffered read(0) (the
- *                                    remote tty does the cooking,
- *                                    so the user has to hit Enter)
+ * Terminal detection (via term_getc()):
+ *   stdout is the kernel console  -> raw keystrokes
+ *   stdout is a socket (telnetd)  -> line-buffered (the remote tty
+ *                                    does the cooking, so the user
+ *                                    has to hit Enter)
  *   stdout is a file or pipe      -> no pagination, just dump
  *
  * Screen size comes from $LINES / $COLUMNS if set, else 80x24 (the

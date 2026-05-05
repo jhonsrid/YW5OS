@@ -220,6 +220,16 @@ int   fbflip(void);
 int   fbvsync(void);   /* block until next vretrace edge */
 int   fbpresent(const void *src, int x, int y, int w, int h);
                        /* atomic vsync + dirty-rect blit (tear-free) */
+int   fbpalette(const void *rgb);
+                       /* upload 256-entry RGB palette (768 bytes,
+                          R0,G0,B0,..,R255,G255,B255 — 8-bit channels
+                          scaled down to the DAC's 6-bit hardware) */
+int   kbd_releases(int on);
+                       /* opt in/out of key-up event delivery on the
+                          rawmode console. When on, releases arrive as
+                          a 0xFE marker byte followed by exactly the
+                          byte sequence the press emitted. Auto-cleared
+                          when fg_pid changes (e.g. process exit). */
 int   opl3(int reg, int val);  /* OPL3 FM register write (lazy init) */
 int   usleep(unsigned int us); /* sleep N microseconds, yields the CPU */
 int   diskrw(uint32 lba, void *buf, uint32 nsectors, int write);

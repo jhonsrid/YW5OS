@@ -118,8 +118,14 @@ int ide_raw_rw(uint32 lba, uint8 *buf, int write)
 
 void ide_rw(struct buf *b, int write)
 {
-    if (b->blockno >= 0xFFFFFFFFu / SECT_PER_BLK)
-        panic("ide_rw: block out of range (blockno=0x%x)", b->blockno);
+    if (b->blockno >= 0xFFFFFFFFu / SECT_PER_BLK) {
+        /* Capture caller so we can tell which fs.c path fed us garbage
+           (most often a corrupt indirect block). Map ra0 to a function
+           via `nm kernel.elf | sort`. */
+        void *ra0 = __builtin_return_address(0);
+        panic("ide_rw: block out of range (blockno=0x%x dev=%u write=%d ra0=%p)",
+              b->blockno, b->dev, write, ra0);
+    }
 
     /* RAM disk path: filesystem is in memory (floppy boot). */
     if (ramdisk_pa) {

@@ -56,11 +56,36 @@ static uint8 mods;
  * (arrow keys, home/end, insert/delete, right-side ctrl, etc.). */
 static int e0_pending;
 
+/* Wait until controller can accept a host->kbd command, then send it. */
+static void kbd_send(uint8 b)
+{
+    /* Bit 1 of status (input buffer full) must be clear before we
+       can write to data port. Bounded so a stuck/missing keyboard
+       can't hang boot. */
+    for (int i = 0; i < 100000 && (inb(KBD_STATUS) & 0x02); i++) { }
+    outb(KBD_DATA, b);
+}
+
 void kbd_init(void)
 {
     /* Drain anything still in the controller's output buffer. */
     while (inb(KBD_STATUS) & KBD_OBF)
         (void)inb(KBD_DATA);
+
+    /* Set typematic rate to fastest (delay 250 ms, repeat 30 Hz)
+       so apps that infer key-up from byte cadence don't see a 500
+       ms dead spot between the press and the first repeat. Command
+       0xF3 takes one data byte: bits 6..5 = delay (00=250 ms),
+       bits 4..0 = rate (00000=30 Hz). 0x00 = both fastest. We read
+       back the controller's ACK (0xFA) to keep the protocol in
+       sync, but tolerate any response so a keyboard-less boot
+       doesn't stall here. */
+    kbd_send(0xF3);
+    for (int i = 0; i < 100000 && !(inb(KBD_STATUS) & KBD_OBF); i++) { }
+    if (inb(KBD_STATUS) & KBD_OBF) (void)inb(KBD_DATA);
+    kbd_send(0x00);
+    for (int i = 0; i < 100000 && !(inb(KBD_STATUS) & KBD_OBF); i++) { }
+    if (inb(KBD_STATUS) & KBD_OBF) (void)inb(KBD_DATA);
 
     pic_unmask(1);                       /* IRQ1 = keyboard */
 }
@@ -97,11 +122,11 @@ void kbd_intr(void)
     /* Extended-set keys (E0 prefix). Translate the ones we care
      * about into ANSI escape sequences and push to the console.
      * Modifier-state isn't tracked for these -- Shift+Up still
-     * sends plain Up, which is fine for the current shell. */
+     * sends plain Up, which is fine for the current shell.
+     * Releases emit the same sequence prefixed by a 0xFE release
+     * marker (rawmode only) so multi-key apps can track real edges. */
     if (e0_pending) {
         e0_pending = 0;
-        if (release)
-            return;
         const char *seq = 0;
         switch (code) {
         case 0x48: seq = "\x1b[A";  break;   /* Up arrow      */
@@ -114,8 +139,12 @@ void kbd_intr(void)
         case 0x49: seq = "\x1b[5~"; break;   /* Page Up       */
         case 0x51: seq = "\x1b[6~"; break;   /* Page Down     */
         }
-        if (seq)
-            push_escape(seq);
+        if (seq) {
+            if (release)
+                console_intr_release(seq);
+            else
+                push_escape(seq);
+        }
         return;
     }
 
@@ -147,9 +176,6 @@ void kbd_intr(void)
         return;
     }
 
-    if (release)
-        return;
-
     char c = (mods & SHIFT) ? map_shift[code] : map_normal[code];
     if (c == 0)
         return;
@@ -163,6 +189,17 @@ void kbd_intr(void)
     /* Ctrl + letter -> control character. */
     if ((mods & CTL) && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
         c = (c & 0x1F);
+
+    if (release) {
+        /* Emit "0xFE,c" so rawmode consumers (with kbd_releases(1)
+           opted in) see release events. The cooked shell, which
+           would treat the release byte as a duplicate keypress,
+           is shielded by the want_releases gate inside the helper.
+           The Alt-prefix ESC isn't replayed */
+        char seq[2] = { c, 0 };
+        console_intr_release(seq);
+        return;
+    }
 
     /* Alt + key -> ESC prefix (matches terminal convention). */
     if ((mods & ALT) && c >= 0x20) {

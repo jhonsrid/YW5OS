@@ -402,3 +402,12 @@ void vga_palette_setup_332(void)
         outb(VGA_DAC_DATA, (uint8)((b2 * 63) / 3));
     }
 }
+
+void vga_palette_load_rgb(const uint8 *rgb)
+{
+    /* DOS-era palette format: 8-bit channels. The DAC is 6-bit, so
+       we right-shift by 2. Doom's PLAYPAL is the same convention. */
+    outb(VGA_DAC_INDEX_W, 0);
+    for (int i = 0; i < 256 * 3; i++)
+        outb(VGA_DAC_DATA, (uint8)(rgb[i] >> 2));
+}

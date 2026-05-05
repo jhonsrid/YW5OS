@@ -355,8 +355,8 @@ int main(int argc, char **argv)
     printf("WARNING: This will ERASE the hard disk and install yw5os.\n");
     printf("Continue? (y/n) ");
 
-    char c = 0;
-    read(0, &c, 1);
+    term_init();
+    int c = term_getc();
     if (c != 'y' && c != 'Y') {
         printf("\nAborted.\n");
         exit(0);

@@ -59,6 +59,11 @@ void vga_exit_mode13_to_text3(void);
  * colour. */
 void vga_palette_setup_332(void);
 
+/* Upload a 256-entry RGB palette to the DAC. `rgb` points to 768
+ * bytes (R0,G0,B0,R1,G1,B1,...,R255,G255,B255) where each channel
+ * is 0..255 (8-bit). The DAC takes 6-bit values, so we shift down. */
+void vga_palette_load_rgb(const uint8 *rgb);
+
 /* Snapshot the BIOS-initialised VGA register state and the
  * plane-2 font at boot, while the card is still in text mode 3.
  * vga_exit_mode13_to_text3 uses this snapshot to restore the card

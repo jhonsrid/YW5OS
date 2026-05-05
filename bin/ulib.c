@@ -344,6 +344,28 @@ static void fmtpad(struct fmtstate *st, const char *s, int width, int left, char
         for (int i = len; i < width; i++) fmtputc(st, ' ');
 }
 
+/* Zero-pad the digit portion of `tmp` to at least `prec` digits. The
+ * sign char (if any) is preserved at position 0. No-op if prec <= 0
+ * or the digit count already meets it. Used to implement printf's
+ * `.precision` modifier for integer formats. */
+static void apply_int_prec(char *tmp, int prec)
+{
+    if (prec <= 0) return;
+    char *digits = tmp;
+    if (*digits == '-' || *digits == '+') digits++;
+    int n = 0;
+    while (digits[n]) n++;
+    if (n >= prec) return;
+    int need = prec - n;
+    char buf[40];
+    int o = 0;
+    if (digits != tmp) buf[o++] = tmp[0];
+    for (int i = 0; i < need; i++) buf[o++] = '0';
+    for (int i = 0; i < n; i++) buf[o++] = digits[i];
+    buf[o] = 0;
+    strcpy(tmp, buf);
+}
+
 static int vformat(struct fmtstate *st, const char *fmt, va_list ap)
 {
     for (; *fmt; fmt++) {
@@ -353,20 +375,35 @@ static int vformat(struct fmtstate *st, const char *fmt, va_list ap)
         }
         fmt++;
 
-        /* Parse flags and width: %-Ns, %Nd, %0Nd etc. */
+        /* Parse flags, width, and precision. Examples:
+         *   %-Ns   left-aligned string in N-wide field
+         *   %0Nd   zero-padded decimal in N-wide field
+         *   %.Nd   decimal padded with zeros to at least N digits
+         *   %.Ns   string truncated to at most N chars                  */
         int left_align = 0;
         int width = 0;
+        int prec  = -1;
         char pad = ' ';
         if (*fmt == '-') { left_align = 1; fmt++; }
         if (*fmt == '0') { pad = '0'; fmt++; }
         while (*fmt >= '0' && *fmt <= '9')
             width = width * 10 + (*fmt++ - '0');
+        if (*fmt == '.') {
+            fmt++;
+            prec = 0;
+            while (*fmt >= '0' && *fmt <= '9')
+                prec = prec * 10 + (*fmt++ - '0');
+        }
+        /* Length modifier (l/ll/h/hh/z/L) is just consumed; we don't
+         * support 64-bit ints in the formatter */
+        while (*fmt == 'l' || *fmt == 'h' || *fmt == 'z' || *fmt == 'L')
+            fmt++;
 
         switch (*fmt) {
+        case 'i':
         case 'd': {
-            char tmp[16];
+            char tmp[40];
             int val = va_arg(ap, int);
-            /* Format int to tmp */
             int neg = 0, ti = 0;
             unsigned int uv;
             if (val < 0) { neg = 1; uv = (unsigned int)(-(val+1)) + 1; }
@@ -374,27 +411,40 @@ static int vformat(struct fmtstate *st, const char *fmt, va_list ap)
             if (uv == 0) tmp[ti++] = '0';
             else { char r[12]; int ri=0; while(uv){r[ri++]='0'+uv%10;uv/=10;} while(--ri>=0)tmp[ti++]=r[ri]; }
             tmp[ti] = 0;
-            if (neg) { char t2[16]; t2[0]='-'; strcpy(t2+1,tmp); strcpy(tmp,t2); }
+            if (neg) { char t2[40]; t2[0]='-'; strcpy(t2+1,tmp); strcpy(tmp,t2); }
+            apply_int_prec(tmp, prec);
             fmtpad(st, tmp, width, left_align, pad);
             break;
         }
         case 'u': {
-            char tmp[12];
+            char tmp[40];
             unsigned int uv = va_arg(ap, unsigned int);
             int ti = 0;
             if (uv == 0) tmp[ti++] = '0';
             else { char r[12]; int ri=0; while(uv){r[ri++]='0'+uv%10;uv/=10;} while(--ri>=0)tmp[ti++]=r[ri]; }
             tmp[ti] = 0;
+            apply_int_prec(tmp, prec);
             fmtpad(st, tmp, width, left_align, pad);
             break;
         }
+        case 'X':
         case 'x': {
-            char tmp[12];
+            char tmp[40];
+            int upper = (*fmt == 'X');
             unsigned int uv = va_arg(ap, unsigned int);
             int ti = 0;
             if (uv == 0) tmp[ti++] = '0';
-            else { char r[12]; int ri=0; while(uv){unsigned int d=uv%16; r[ri++]=d<10?'0'+d:'a'+d-10; uv/=16;} while(--ri>=0)tmp[ti++]=r[ri]; }
+            else {
+                char r[12]; int ri=0;
+                while(uv) {
+                    unsigned int d = uv % 16;
+                    r[ri++] = d < 10 ? '0'+d : (upper ? 'A'+d-10 : 'a'+d-10);
+                    uv /= 16;
+                }
+                while(--ri>=0) tmp[ti++]=r[ri];
+            }
             tmp[ti] = 0;
+            apply_int_prec(tmp, prec);
             fmtpad(st, tmp, width, left_align, pad);
             break;
         }
@@ -405,7 +455,19 @@ static int vformat(struct fmtstate *st, const char *fmt, va_list ap)
         case 's': {
             const char *s = va_arg(ap, const char *);
             if (!s) s = "(null)";
-            fmtpad(st, s, width, left_align, ' ');
+            /* %.Ns truncates -- copy at most prec chars into a temp. */
+            if (prec >= 0) {
+                char tmp[256];
+                int n = 0;
+                while (n < prec && n < (int)sizeof(tmp) - 1 && s[n]) {
+                    tmp[n] = s[n];
+                    n++;
+                }
+                tmp[n] = 0;
+                fmtpad(st, tmp, width, left_align, ' ');
+            } else {
+                fmtpad(st, s, width, left_align, ' ');
+            }
             break;
         }
         case 'c': fmtputc(st, (char)va_arg(ap, int)); break;
@@ -420,11 +482,19 @@ done:
 
 int printf(const char *fmt, ...)
 {
-    struct fmtstate st = { NULL, 0, 0 };
+    /* Format into a local buffer first so the whole line is one write()
+     * syscall. The previous version had st.buf = NULL which made
+     * fmtputc do write(1, &c, 1) per character -- a 60-char printf
+     * cost 60 syscalls, and with fd 1 redirected to a file every
+     * syscall hit the inode/block layer. */
+    char buf[1024];
+    struct fmtstate st = { buf, 0, sizeof(buf) };
     va_list ap;
     va_start(ap, fmt);
     int n = vformat(&st, fmt, ap);
     va_end(ap);
+    int wrote = n < (int)sizeof(buf) - 1 ? n : (int)sizeof(buf) - 1;
+    if (wrote > 0) write(1, buf, wrote);
     return n;
 }
 

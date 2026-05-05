@@ -56,8 +56,11 @@ QEMU or 86Box, 86box better for audio (qemu doesn't output OPL sound)
 
 # Limitations
 
-- No file-level locking.
-- 
+- No file-level locking
+- No virtual memory
+- Console input and telnet input not orthagonal
+- No mouse support
+- Single user (you can have multiple telnet sessions at once, all under one user though)
 
 # Build Prerequisites
 

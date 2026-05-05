@@ -34,7 +34,7 @@
  * ASCII subset (most chiptune rips are pure ASCII inside UTF-16LE)
  * and print it on startup along with the total duration.
  *
- * Controls (local console only -- telnet sessions can't readraw):
+ * Controls (works on console and telnet via term_getc_nb):
  *   space  pause / unpause
  *   f / F  skip forward 10 s
  *   b / B  skip backward 10 s
@@ -75,7 +75,6 @@ static int seek_delta_sec;         /* +10 / -10 / 0 */
 static int quit_flag;
 static int skip_flag;              /* next song in playlist */
 static int prev_flag;              /* previous song in playlist */
-static int has_console;            /* readraw_nb is gated to local console */
 
 /* ---- Buffered byte reader ---------------------------------------- */
 
@@ -649,9 +648,9 @@ int main(int argc, char **argv)
     }
 
     signal(SIGINT, on_sigint);
+    term_init();
 
     struct stat st;
-    has_console = (fstat(0, &st) == 0 && st.type == T_DEVICE);
 
     /* Check if argument is a directory. */
     if (stat(argv[1], &st) < 0) {

@@ -121,14 +121,6 @@ static void hist_add(const char *cmd)
 
 static char *try_complete(char *buf, int *pp, int max);
 
-/*
- * readline_cooked - Read from fd 0 for telnet/socket sessions.
- *
- * The server handles all echo (IAC WILL ECHO is sent at connect).
- * The client is in character-at-a-time mode, sending each keystroke
- * immediately. Enter sends CR (0x0D), possibly followed by NUL or LF.
- */
-
 /* Redraw prompt + full buffer, position cursor at col `cur`. */
 static void cooked_redraw(const char *prompt, const char *buf,
                           int len, int cur)
@@ -143,170 +135,6 @@ static void cooked_redraw(const char *prompt, const char *buf,
         char esc[12];
         int n = snprintf(esc, sizeof(esc), "\x1b[%dD", back);
         write(1, esc, n);
-    }
-}
-
-static char *
-readline_cooked(char *buf, int max)
-{
-    int pos = 0;    /* cursor position */
-    int len = 0;    /* buffer length */
-    int hist_pos = hist_count;
-    char saved[MAXLINE] = {0};
-    int saved_valid = 0;
-
-    memset(buf, 0, max);
-
-    char prompt[16];
-    strcpy(prompt, "$ ");
-
-    for (;;) {
-        char c;
-        int n = read(0, &c, 1);
-        if (n < 0) return NULL;
-        if (n == 0) {
-            if (len == 0) return NULL;
-            buf[len] = 0;
-            return buf;
-        }
-
-        if (c == 0) continue;
-
-        if (c == '\r' || c == '\n') {
-            write(1, "\r\n", 2);
-            buf[len] = 0;
-            return buf;
-        }
-        if (c == 3) {           /* Ctrl-C */
-            pos = len = 0;
-            buf[0] = 0;
-            write(1, "^C\r\n", 4);
-            cooked_redraw(prompt, buf, len, pos);
-            continue;
-        }
-        if (c == 4) {           /* Ctrl-D */
-            if (len == 0) return NULL;
-            buf[len] = 0;
-            return buf;
-        }
-        if (c == 21) {          /* Ctrl-U: kill line */
-            pos = len = 0;
-            buf[0] = 0;
-            cooked_redraw(prompt, buf, len, pos);
-            continue;
-        }
-        if (c == '\b' || c == 0x7F) {  /* Backspace */
-            if (pos > 0) {
-                memmove(buf + pos - 1, buf + pos, len - pos);
-                pos--;
-                len--;
-                buf[len] = 0;
-                cooked_redraw(prompt, buf, len, pos);
-            }
-            continue;
-        }
-        if (c == '\t') {        /* Tab: filename completion */
-            buf[len] = 0;
-            try_complete(buf, &pos, max);
-            buf[pos] = 0;  /* try_complete doesn't null-terminate */
-            len = pos;
-            cooked_redraw(prompt, buf, len, pos);
-            continue;
-        }
-        if (c == 0x1B) {        /* ESC -- arrow key sequence */
-            char c2;
-            if (read(0, &c2, 1) != 1 || c2 != '[') continue;
-            char c3;
-            if (read(0, &c3, 1) != 1) continue;
-
-            if (c3 == 'A') {    /* Up arrow -- history */
-                if (hist_pos <= 0 || hist_pos <= hist_count - HISTSIZE)
-                    continue;
-                if (hist_pos == hist_count && !saved_valid) {
-                    buf[len] = 0;
-                    strcpy(saved, buf);
-                    saved_valid = 1;
-                }
-                hist_pos--;
-                strcpy(buf, history[hist_pos % HISTSIZE]);
-                pos = len = strlen(buf);
-                cooked_redraw(prompt, buf, len, pos);
-                continue;
-            }
-            if (c3 == 'B') {    /* Down arrow -- history */
-                if (hist_pos >= hist_count) continue;
-                hist_pos++;
-                if (hist_pos == hist_count) {
-                    if (saved_valid) {
-                        strcpy(buf, saved);
-                        saved_valid = 0;
-                    } else {
-                        buf[0] = 0;
-                    }
-                } else {
-                    strcpy(buf, history[hist_pos % HISTSIZE]);
-                }
-                pos = len = strlen(buf);
-                cooked_redraw(prompt, buf, len, pos);
-                continue;
-            }
-            if (c3 == 'C') {    /* Right arrow */
-                if (pos < len) {
-                    pos++;
-                    write(1, "\x1b[C", 3);
-                }
-                continue;
-            }
-            if (c3 == 'D') {    /* Left arrow */
-                if (pos > 0) {
-                    pos--;
-                    write(1, "\x1b[D", 3);
-                }
-                continue;
-            }
-            if (c3 == 'H') {    /* Home */
-                pos = 0;
-                cooked_redraw(prompt, buf, len, pos);
-                continue;
-            }
-            if (c3 == 'F') {    /* End */
-                pos = len;
-                cooked_redraw(prompt, buf, len, pos);
-                continue;
-            }
-            /* Extended: \e[N~ */
-            if (c3 >= '0' && c3 <= '9') {
-                char c4;
-                if (read(0, &c4, 1) != 1) continue;
-                if (c3 == '1' && c4 == '~') { pos = 0; cooked_redraw(prompt, buf, len, pos); }
-                if (c3 == '4' && c4 == '~') { pos = len; cooked_redraw(prompt, buf, len, pos); }
-                if (c3 == '3' && c4 == '~') {  /* Delete */
-                    if (pos < len) {
-                        memmove(buf + pos, buf + pos + 1, len - pos - 1);
-                        len--;
-                        buf[len] = 0;
-                        cooked_redraw(prompt, buf, len, pos);
-                    }
-                }
-                continue;
-            }
-            continue;
-        }
-
-        /* Printable character -- insert at cursor position. */
-        if (c >= 32 && c < 127 && len < max - 1) {
-            memmove(buf + pos + 1, buf + pos, len - pos);
-            buf[pos] = c;
-            pos++;
-            len++;
-            buf[len] = 0;
-            /* If cursor is at end, just echo the char. Otherwise redraw. */
-            if (pos == len) {
-                write(1, &c, 1);
-            } else {
-                cooked_redraw(prompt, buf, len, pos);
-            }
-        }
     }
 }
 
@@ -620,102 +448,98 @@ static char *try_complete(char *buf, int *pp, int max)
 }
 
 /*
- * readline - Read a line with history support via term_getc().
- *            Handles: printable chars, backspace, Enter, Up/Down arrows.
- *            Returns NULL on EOF (Ctrl-D on empty line).
+ * readline - Read a line with history + line editing via term_getc().
+ *
+ * term_getc() hides the console-vs-telnet split: on a console fd it
+ * pulls raw bytes (with arrow keys translated to ESC[A/B/C/D by the
+ * kernel); on a socket it does read(0) and folds CR/CRLF to '\n'.
+ * The shell handles echo for both -- on telnet the server side has
+ * sent IAC WILL ECHO so the client doesn't echo locally, and the
+ * console is in raw mode so the kernel doesn't either.
+ *
+ * Returns NULL on EOF (Ctrl-D on empty line) or signal interruption.
  */
 static char *
 readline(char *buf, int max)
 {
-    int pos = 0;
-    int hist_pos = hist_count;  /* Points past the end = current input */
-    char saved[MAXLINE] = {0};  /* Saves current input when browsing history */
+    int pos = 0;    /* cursor position */
+    int len = 0;    /* buffer length */
+    int hist_pos = hist_count;
+    char saved[MAXLINE] = {0};
     int saved_valid = 0;
 
-    buf[0] = 0;
+    memset(buf, 0, max);
+
+    const char *prompt = "$ ";
 
     for (;;) {
         int c = term_getc();
         if (c < 0) return NULL;
+        if (c == 0) continue;
 
-        if (c == '\n' || c == '\r') {
-            write(1, "\n", 1);
-            buf[pos] = 0;
+        if (c == '\r' || c == '\n') {
+            write(1, "\r\n", 2);
+            buf[len] = 0;
             return buf;
         }
-
-        if (c == 4) {  /* Ctrl-D */
-            if (pos == 0) return NULL;
+        if (c == 3) {           /* Ctrl-C */
+            pos = len = 0;
+            buf[0] = 0;
+            write(1, "^C\r\n", 4);
+            cooked_redraw(prompt, buf, len, pos);
             continue;
         }
-
+        if (c == 4) {           /* Ctrl-D */
+            if (len == 0) return NULL;
+            continue;
+        }
+        if (c == 21) {          /* Ctrl-U: kill line */
+            pos = len = 0;
+            buf[0] = 0;
+            cooked_redraw(prompt, buf, len, pos);
+            continue;
+        }
         if (c == '\b' || c == 0x7F) {  /* Backspace */
             if (pos > 0) {
-                int len = strlen(buf);
-                /* Remove char at pos-1, shift tail left */
-                for (int i = pos - 1; i < len; i++)
-                    buf[i] = buf[i + 1];
+                memmove(buf + pos - 1, buf + pos, len - pos);
                 pos--;
-                /* Redraw: move back, print from pos, space over old last char */
-                write(1, "\b", 1);
-                int tail = len - pos - 1;
-                if (tail > 0)
-                    write(1, buf + pos, tail);
-                write(1, " ", 1);
-                /* Move cursor back to pos */
-                for (int i = 0; i <= tail; i++)
-                    write(1, "\x1b[D", 3);
+                len--;
+                buf[len] = 0;
+                cooked_redraw(prompt, buf, len, pos);
             }
             continue;
         }
-
-        if (c == 21) {  /* Ctrl-U: kill line */
-            while (pos > 0) {
-                pos--;
-                write(1, "\b \b", 3);
-            }
-            buf[0] = 0;
-            continue;
-        }
-
-        if (c == '\t') {  /* TAB: filename completion */
-            buf[pos] = 0;
+        if (c == '\t') {        /* Tab: filename completion */
+            buf[len] = 0;
             try_complete(buf, &pos, max);
+            buf[pos] = 0;
+            len = pos;
+            cooked_redraw(prompt, buf, len, pos);
             continue;
         }
-
-        if (c == 27) {  /* ESC -- start of arrow key sequence */
+        if (c == 0x1B) {        /* ESC -- arrow key sequence */
             int c2 = term_getc();
             if (c2 != '[') continue;
             int c3 = term_getc();
 
-            if (c3 == 'A') {  /* Up arrow */
+            if (c3 == 'A') {    /* Up arrow -- history */
                 if (hist_pos <= 0 || hist_pos <= hist_count - HISTSIZE)
                     continue;
-                /* Save current input on first up-press */
                 if (hist_pos == hist_count && !saved_valid) {
-                    buf[pos] = 0;
+                    buf[len] = 0;
                     strcpy(saved, buf);
                     saved_valid = 1;
                 }
                 hist_pos--;
-                /* Clear current line on screen */
-                while (pos > 0) { write(1, "\b \b", 3); pos--; }
-                /* Copy history entry to buffer */
                 strcpy(buf, history[hist_pos % HISTSIZE]);
-                pos = strlen(buf);
-                write(1, buf, pos);
+                pos = len = strlen(buf);
+                cooked_redraw(prompt, buf, len, pos);
                 continue;
             }
-
-            if (c3 == 'B') {  /* Down arrow */
-                if (hist_pos >= hist_count)
-                    continue;
+            if (c3 == 'B') {    /* Down arrow -- history */
+                if (hist_pos >= hist_count) continue;
                 hist_pos++;
-                /* Clear current line */
-                while (pos > 0) { write(1, "\b \b", 3); pos--; }
                 if (hist_pos == hist_count) {
-                    /* Restore saved input */
                     if (saved_valid) {
                         strcpy(buf, saved);
                         saved_valid = 0;
@@ -725,64 +549,65 @@ readline(char *buf, int max)
                 } else {
                     strcpy(buf, history[hist_pos % HISTSIZE]);
                 }
-                pos = strlen(buf);
-                write(1, buf, pos);
+                pos = len = strlen(buf);
+                cooked_redraw(prompt, buf, len, pos);
                 continue;
             }
-
-            if (c3 == 'C') {  /* Right arrow */
-                if (pos < (int)strlen(buf)) {
-                    write(1, "\x1b[C", 3);
+            if (c3 == 'C') {    /* Right arrow */
+                if (pos < len) {
                     pos++;
+                    write(1, "\x1b[C", 3);
                 }
                 continue;
             }
-
-            if (c3 == 'D') {  /* Left arrow */
+            if (c3 == 'D') {    /* Left arrow */
                 if (pos > 0) {
-                    write(1, "\x1b[D", 3);
                     pos--;
+                    write(1, "\x1b[D", 3);
                 }
                 continue;
             }
-
-            if (c3 == '3') {  /* Delete key: ESC [ 3 ~ */
+            if (c3 == 'H') {    /* Home */
+                pos = 0;
+                cooked_redraw(prompt, buf, len, pos);
+                continue;
+            }
+            if (c3 == 'F') {    /* End */
+                pos = len;
+                cooked_redraw(prompt, buf, len, pos);
+                continue;
+            }
+            /* Extended: \e[N~ */
+            if (c3 >= '0' && c3 <= '9') {
                 int c4 = term_getc();
-                if (c4 == '~') {
-                    int len = strlen(buf);
+                if (c3 == '1' && c4 == '~') { pos = 0; cooked_redraw(prompt, buf, len, pos); }
+                if (c3 == '4' && c4 == '~') { pos = len; cooked_redraw(prompt, buf, len, pos); }
+                if (c3 == '3' && c4 == '~') {  /* Delete */
                     if (pos < len) {
-                        for (int i = pos; i < len; i++)
-                            buf[i] = buf[i + 1];
-                        int tail = len - pos - 1;
-                        if (tail > 0)
-                            write(1, buf + pos, tail);
-                        write(1, " ", 1);
-                        for (int i = 0; i <= tail; i++)
-                            write(1, "\x1b[D", 3);
+                        memmove(buf + pos, buf + pos + 1, len - pos - 1);
+                        len--;
+                        buf[len] = 0;
+                        cooked_redraw(prompt, buf, len, pos);
                     }
                 }
                 continue;
             }
-
             continue;
         }
 
-        /* Regular printable character */
-        if (c >= 32 && c < 127) {
-            int len = strlen(buf);
-            if (len >= max - 1) continue;
-            /* Insert at pos (shift tail right) */
-            for (int i = len; i > pos; i--)
-                buf[i] = buf[i - 1];
-            buf[pos] = c;
-            buf[len + 1] = 0;
-            /* Redraw from pos to end */
-            write(1, buf + pos, len + 1 - pos);
+        /* Printable character -- insert at cursor position. */
+        if (c >= 32 && c < 127 && len < max - 1) {
+            memmove(buf + pos + 1, buf + pos, len - pos);
+            buf[pos] = (char)c;
             pos++;
-            /* Move cursor back to pos */
-            int tail = len + 1 - pos;
-            for (int i = 0; i < tail; i++)
-                write(1, "\x1b[D", 3);
+            len++;
+            buf[len] = 0;
+            if (pos == len) {
+                char ch = (char)c;
+                write(1, &ch, 1);
+            } else {
+                cooked_redraw(prompt, buf, len, pos);
+            }
         }
     }
 }
@@ -1499,9 +1324,12 @@ int main(int argc, char **argv)
     if (!getenv("PATH"))  setenv("PATH", "/bin");
     if (!getenv("HOME"))  setenv("HOME", "/");
 
-    /* If fd 0 is the console device we get raw mode + history; for
-       a socket (telnetd) or pipe, fstat fails or returns non-T_DEVICE
-       and we fall back to a plain line-buffered read loop. */
+    /* term_getc() routes input correctly for both console (raw kbd)
+       and socket/pipe (read+CRLF folding). `interactive` stays as a
+       flag for things that genuinely care about being on the local
+       VGA console -- foreground-pid reclaim and cursor visibility --
+       not as an input-path selector. */
+    term_init();
     struct stat st0;
     interactive = (fstat(0, &st0) == 0 && st0.type == T_DEVICE);
 
@@ -1533,8 +1361,7 @@ int main(int argc, char **argv)
         jobs_reap();
 
         printf("$ ");
-        char *line = interactive ? readline(buf, MAXLINE)
-                                 : readline_cooked(buf, MAXLINE);
+        char *line = readline(buf, MAXLINE);
         if (line == NULL) {
             /* Signal-interrupted read returns NULL -- print a
                fresh prompt. Real EOF (Ctrl-D) also returns NULL;

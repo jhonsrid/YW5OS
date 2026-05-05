@@ -125,7 +125,7 @@ static void seek_to(unsigned int new_pos)
 static void poll_keys(void)
 {
     for (;;) {
-        int c = readraw_nb();
+        int c = term_getc_nb();
         if (c < 0) return;
         switch (c) {
         case ' ':
@@ -248,6 +248,8 @@ static void on_sigint(int sig)
 
 int main(int argc, char **argv)
 {
+    term_init();
+
     if (argc < 2) {
         printf("usage: play file.wav\n");
         exit(1);
