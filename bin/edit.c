@@ -50,7 +50,7 @@ struct window {
     char *lines[MAX_LINES];
     int   nlines;
     int   cx, cy;
-    int   scroll_y, scroll_x;
+    int   scroll_y;
     int   modified;
     char  filename[256];
     /* Mark (block selection). */
@@ -193,7 +193,7 @@ static int load_file_into(struct window *w, const char *path)
     }
 
     close(fd);
-    w->cx = w->cy = w->scroll_x = w->scroll_y = 0;
+    w->cx = w->cy = w->scroll_y = 0;
     w->modified = 0;
     w->mark_active = 0;
     return 0;
@@ -248,6 +248,12 @@ static int wc_line = -1;              /* line whose chunks are cached */
 static int wc_line_gen = -1;
 static int wc_n;
 static int wc_starts[MAX_CHUNKS];     /* wc_starts[wc_n] == -1 */
+
+/* Prefix-sum cache: wc_row[y] is the display row of doc line y.
+ * Valid for indices [0, wc_row_valid). Invalidated by wrap_gen changes. */
+static int wc_row[MAX_LINES + 1];
+static int wc_row_valid;
+static int wc_row_gen = -1;
 
 static int is_wrap_space(char c)
 {
@@ -318,13 +324,21 @@ static int chunk_end(int y, int d)
     return end;
 }
 
-/* Display-row offset of doc line y (sum of wrapped rows above it). */
+/* Display-row offset of doc line y (sum of wrapped rows above it).
+ * Uses a lazily-built prefix-sum cache; invalidated when wrap_gen changes. */
 static int disp_row_of_line(int y)
 {
-    int r = 0;
-    for (int i = 0; i < y; i++)
-        r += line_nchunks(i);
-    return r;
+    if (wc_row_gen != wrap_gen) {
+        wc_row[0] = 0;
+        wc_row_gen = wrap_gen;
+        wc_row_valid = 0;
+    }
+    while (wc_row_valid < y) {
+        wc_row[wc_row_valid + 1] = wc_row[wc_row_valid]
+                                   + line_nchunks(wc_row_valid);
+        wc_row_valid++;
+    }
+    return wc_row[y];
 }
 
 /* Move the cursor to the start of display row dr (clamped). */
@@ -482,7 +496,7 @@ static void place_cursor(void)
 {
     int d = chunk_of_col(CY, CX);
     int dr = disp_row_of_line(CY) + d;
-    int col = CX - wc_starts[d];
+    int col = CX - chunk_start(CY, d);  /* chunk_start restores cache for CY */
     if (col < 0)
         col = 0;
     if (col >= EDIT_COLS)
@@ -1059,7 +1073,7 @@ int main(int argc, char **argv)
                 CX = (t < ce) ? t : ce;
             } else if (CY < NLINES - 1) {
                 CY++;
-                CX = 0;
+                if (CX > (int)strlen(LINES[CY])) CX = strlen(LINES[CY]);
             }
             if (W->mark_active) dirty_all();
             break;

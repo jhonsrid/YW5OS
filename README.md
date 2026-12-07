@@ -66,10 +66,11 @@ QEMU or 86Box, 86box better for audio (qemu doesn't output OPL sound)
 
 ## Toolchain
 
-clang + lld + LLVM binutils. macOS clang already targets `i386-elf` out of the box, so the only extras you need are `lld` and `llvm@21` (for `llvm-ar`/`llvm-objcopy`):
+clang + lld + LLVM binutils. macOS clang already targets `i386-elf` out of the box, so the only extras you need are `lld` and `llvm` (for `llvm-ar`/`llvm-objcopy`):
 
 ```bash
-brew install lld llvm@21 qemu
+brew install lld llvm qemu
+export PATH="$(brew --prefix llvm)/bin:$PATH"
 ```
 
 ## QEMU

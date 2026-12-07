@@ -6,7 +6,7 @@
 
 K = kernel
 
-LLVM_BIN ?= /opt/homebrew/opt/llvm@21/bin
+LLVM_BIN ?= /opt/homebrew/opt/llvm/bin
 
 CC      = clang
 LD      = ld.lld
