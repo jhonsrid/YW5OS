@@ -17,6 +17,9 @@
  *   Ctrl-F          Find
  *   Ctrl-G          Go to line
  *   Arrows/PgUp/PgDn/Home/End  Navigation
+ *
+ * Long lines are always word-wrapped at the window width (preferring
+ * word boundaries; unbreakable runs are hard-broken).
  */
 
 #include "ulib.h"
@@ -71,11 +74,16 @@ static char find_str[128];
    Setting dirty_from=0, dirty_to=MAX_LINES means full redraw. */
 static int dirty_from, dirty_to;
 
-static void dirty_all(void)   { dirty_from = 0; dirty_to = MAX_LINES; }
+/* Bumped whenever document text may have changed so the word-wrap
+ * caches below can be invalidated. */
+static int wrap_gen;
+
+static void dirty_all(void)   { dirty_from = 0; dirty_to = MAX_LINES; wrap_gen++; }
 static void dirty_none(void)  { dirty_from = -1; dirty_to = -1; }
 static void dirty_line(int y) {
     if (dirty_from < 0) { dirty_from = y; dirty_to = y; }
     else { if (y < dirty_from) dirty_from = y; if (y > dirty_to) dirty_to = y; }
+    wrap_gen++;
 }
 static void dirty_from_line(int y) {
     dirty_line(y);
@@ -223,6 +231,124 @@ static int save_file(const char *path)
     return 0;
 }
 
+/* ---- Word wrap (always on) ----
+ *
+ * Document lines longer than the window width are broken into display
+ * chunks. A chunk ends at the last whitespace within the window when
+ * possible; unbreakable runs are hard-broken. Elided leading
+ * whitespace on continuation chunks is not drawn.
+ */
+
+/* Worst case a chunk advances 2 doc columns (a single space then a
+ * long run), so this bounds the number of chunks per line. */
+#define MAX_CHUNKS ((MAX_LINE_LEN - 1) / 2 + 1)
+
+static int wc_nc[MAX_LINES];          /* cached chunk counts */
+static int wc_line = -1;              /* line whose chunks are cached */
+static int wc_line_gen = -1;
+static int wc_n;
+static int wc_starts[MAX_CHUNKS];     /* wc_starts[wc_n] == -1 */
+
+static int is_wrap_space(char c)
+{
+    return c == ' ' || c == '\t';
+}
+
+/* Fill the per-line chunk-start cache for doc line y. */
+static void wrap_line(int y)
+{
+    if (wc_line == y && wc_line_gen == wrap_gen)
+        return;
+    const char *line = LINES[y];
+    int len = strlen(line);
+    int pos = 0, d = 0;
+    wc_starts[d++] = 0;
+    while (len - pos > EDIT_COLS) {
+        int br = -1;
+        for (int c = pos + EDIT_COLS - 1; c > pos; c--)
+            if (is_wrap_space(line[c])) { br = c; break; }
+        if (br < 0)
+            pos += EDIT_COLS;
+        else
+            pos = br;
+        while (pos < len && is_wrap_space(line[pos]))
+            pos++;
+        if (pos >= len)
+            break;
+        wc_starts[d++] = pos;
+    }
+    wc_starts[d] = -1;
+    wc_n = d;
+    wc_line = y;
+    wc_line_gen = wrap_gen;
+    wc_nc[y] = d;
+}
+
+static int line_nchunks(int y)
+{
+    wrap_line(y);
+    return wc_nc[y];
+}
+
+/* First doc column of chunk d of line y. */
+static int chunk_start(int y, int d)
+{
+    wrap_line(y);
+    return wc_starts[d];
+}
+
+/* Chunk index containing doc column c on line y. */
+static int chunk_of_col(int y, int c)
+{
+    wrap_line(y);
+    int d = 0;
+    while (d + 1 < wc_n && wc_starts[d + 1] <= c)
+        d++;
+    return d;
+}
+
+/* One past the last visible doc column of chunk d (trailing spaces
+ * elided at the wrap point are not visible). */
+static int chunk_end(int y, int d)
+{
+    wrap_line(y);
+    int end = (d + 1 < wc_n) ? wc_starts[d + 1] : (int)strlen(LINES[y]);
+    while (end > wc_starts[d] && is_wrap_space(LINES[y][end - 1]))
+        end--;
+    return end;
+}
+
+/* Display-row offset of doc line y (sum of wrapped rows above it). */
+static int disp_row_of_line(int y)
+{
+    int r = 0;
+    for (int i = 0; i < y; i++)
+        r += line_nchunks(i);
+    return r;
+}
+
+/* Move the cursor to the start of display row dr (clamped). */
+static void cursor_to_disp_row(int dr)
+{
+    int total = 0;
+    for (int i = 0; i < NLINES; i++)
+        total += line_nchunks(i);
+    if (dr < 0)
+        dr = 0;
+    if (dr >= total)
+        dr = total - 1;
+    for (int y = 0; y < NLINES; y++) {
+        int n = line_nchunks(y);
+        if (dr < n) {
+            wrap_line(y);
+            CY = y;
+            CX = wc_starts[dr];
+            return;
+        }
+        dr -= n;
+    }
+}
+
 /* ---- Drawing ---- */
 
 static void draw_status(void)
@@ -251,33 +377,26 @@ static void draw_status(void)
     tui_status(status, TUI_BLACK, TUI_CYAN);
 }
 
-static void draw_line_r(int screen_row, int doc_line,
-                        int mr1, int mc1, int mr2, int mc2)
+static void draw_chunk_r(int screen_row, int y, int d,
+                         int mr1, int mc1, int mr2, int mc2)
 {
     tui_goto(screen_row, 0);
 
-    if (doc_line >= NLINES) {
-        tui_color(TUI_CYAN, TUI_BLUE, 0);
-        tui_putc('~');
-        tui_color(TUI_WHITE, TUI_BLUE, 0);
-        tui_clrtoeol();
-        return;
-    }
-
-    const char *line = LINES[doc_line];
+    const char *line = LINES[y];
     int len = strlen(line);
-    int start = W->scroll_x;
+    int start = chunk_start(y, d);
+    int end = chunk_end(y, d);
 
     /* Determine the marked column range on this row. */
     int ms = -1, me = -1;  /* mark start/end columns on this row */
     if (W->mark_active) {
-        if (doc_line > mr1 && doc_line < mr2) {
+        if (y > mr1 && y < mr2) {
             ms = 0; me = len;
-        } else if (doc_line == mr1 && doc_line == mr2) {
+        } else if (y == mr1 && y == mr2) {
             ms = mc1; me = mc2;
-        } else if (doc_line == mr1) {
+        } else if (y == mr1) {
             ms = mc1; me = len;
-        } else if (doc_line == mr2) {
+        } else if (y == mr2) {
             ms = 0; me = mc2;
         }
     }
@@ -285,6 +404,8 @@ static void draw_line_r(int screen_row, int doc_line,
     int prev_marked = -1;
     for (int col = 0; col < EDIT_COLS; col++) {
         int idx = start + col;
+        if (idx >= end)
+            break;
         int marked = (ms >= 0 && idx >= ms && idx < me);
         if (marked != prev_marked) {
             if (marked)
@@ -293,12 +414,7 @@ static void draw_line_r(int screen_row, int doc_line,
                 tui_color(TUI_WHITE, TUI_BLUE, 0);
             prev_marked = marked;
         }
-        if (idx < len)
-            tui_putc(line[idx]);
-        else if (marked && idx == len)
-            tui_putc(' ');
-        else
-            break;
+        tui_putc(line[idx]);
     }
     tui_color(TUI_WHITE, TUI_BLUE, 0);
     tui_clrtoeol();
@@ -308,15 +424,38 @@ static void menubar(void);
 
 static int menubar_drawn;
 
-static void draw_text(int from_doc, int to_doc)
+static void draw_text(void)
 {
     int mr1 = 0, mc1 = 0, mr2 = 0, mc2 = 0;
     if (W->mark_active)
         mark_range(&mr1, &mc1, &mr2, &mc2);
+
+    /* Find the (doc line, chunk) at the top of the visible window. */
+    int dr = W->scroll_y;
+    int y = 0, d = 0;
+    for (; y < NLINES; y++) {
+        int n = line_nchunks(y);
+        if (dr < n) { d = dr; break; }
+        dr -= n;
+    }
+
     for (int r = 0; r < EDIT_ROWS; r++) {
-        int doc = W->scroll_y + r;
-        if (doc >= from_doc && doc <= to_doc)
-            draw_line_r(r + 1, doc, mr1, mc1, mr2, mc2);
+        if (y < NLINES)
+            draw_chunk_r(r + 1, y, d, mr1, mc1, mr2, mc2);
+        else {
+            tui_goto(r + 1, 0);
+            tui_color(TUI_CYAN, TUI_BLUE, 0);
+            tui_putc('~');
+            tui_color(TUI_WHITE, TUI_BLUE, 0);
+            tui_clrtoeol();
+        }
+        if (y < NLINES) {
+            d++;
+            if (d >= line_nchunks(y)) {
+                d = 0;
+                y++;
+            }
+        }
     }
 }
 
@@ -326,26 +465,30 @@ static void draw_all(void)
         menubar();
         menubar_drawn = 1;
     }
-    draw_text(0, MAX_LINES);
+    draw_text();
     draw_status();
 }
 
 static void ensure_visible(void)
 {
-    if (CY < W->scroll_y)
-        W->scroll_y = CY;
-    if (CY >= W->scroll_y + EDIT_ROWS)
-        W->scroll_y = CY - EDIT_ROWS + 1;
-    if (CX < W->scroll_x)
-        W->scroll_x = CX;
-    if (CX >= W->scroll_x + EDIT_COLS)
-        W->scroll_x = CX - EDIT_COLS + 1;
+    int dr = disp_row_of_line(CY) + chunk_of_col(CY, CX);
+    if (dr < W->scroll_y)
+        W->scroll_y = dr;
+    if (dr >= W->scroll_y + EDIT_ROWS)
+        W->scroll_y = dr - EDIT_ROWS + 1;
 }
 
 static void place_cursor(void)
 {
+    int d = chunk_of_col(CY, CX);
+    int dr = disp_row_of_line(CY) + d;
+    int col = CX - wc_starts[d];
+    if (col < 0)
+        col = 0;
+    if (col >= EDIT_COLS)
+        col = EDIT_COLS - 1;
     tui_show_cursor();
-    tui_goto(1 + CY - W->scroll_y, CX - W->scroll_x);
+    tui_goto(1 + dr - W->scroll_y, col);
 }
 
 /* ---- Menu definitions ---- */
@@ -851,9 +994,9 @@ int main(int argc, char **argv)
     dirty_all();
 
     for (;;) {
-        int old_sy = W->scroll_y, old_sx = W->scroll_x;
+        int old_sy = W->scroll_y;
         ensure_visible();
-        if (W->scroll_y != old_sy || W->scroll_x != old_sx)
+        if (W->scroll_y != old_sy)
             dirty_all();
 
         if (dirty_from >= 0) {
@@ -861,7 +1004,7 @@ int main(int argc, char **argv)
                 menubar();
                 menubar_drawn = 1;
             }
-            draw_text(dirty_from, dirty_to);
+            draw_text();
             draw_status();
         } else {
             draw_status();
@@ -893,24 +1036,56 @@ int main(int argc, char **argv)
         }
 
         switch (key) {
-        case TUI_KEY_UP:
-            if (CY > 0) CY--;
+        case TUI_KEY_UP: {
+            int d = chunk_of_col(CY, CX);
+            if (d > 0) {
+                int nd = d - 1;
+                int t = chunk_start(CY, nd) + (CX - chunk_start(CY, d));
+                int ce = chunk_end(CY, nd);
+                CX = (t < ce) ? t : ce;
+            } else if (CY > 0) {
+                CY--;
+                if (CX > (int)strlen(LINES[CY])) CX = strlen(LINES[CY]);
+            }
             if (W->mark_active) dirty_all();
             break;
-        case TUI_KEY_DOWN:
-            if (CY < NLINES - 1) CY++;
+        }
+        case TUI_KEY_DOWN: {
+            int d = chunk_of_col(CY, CX);
+            if (d + 1 < line_nchunks(CY)) {
+                int nd = d + 1;
+                int t = chunk_start(CY, nd) + (CX - chunk_start(CY, d));
+                int ce = chunk_end(CY, nd);
+                CX = (t < ce) ? t : ce;
+            } else if (CY < NLINES - 1) {
+                CY++;
+                CX = 0;
+            }
             if (W->mark_active) dirty_all();
             break;
-        case TUI_KEY_LEFT:
-            if (CX > 0) CX--;
-            else if (CY > 0) { CY--; CX = strlen(LINES[CY]); }
+        }
+        case TUI_KEY_LEFT: {
+            int d = chunk_of_col(CY, CX);
+            if (CX > chunk_start(CY, d)) {
+                CX--;
+            } else if (d > 0) {
+                int ce = chunk_end(CY, d - 1);
+                CX = (ce > chunk_start(CY, d - 1))
+                     ? ce - 1 : chunk_start(CY, d - 1);
+            } else if (CY > 0) { CY--; CX = strlen(LINES[CY]); }
             if (W->mark_active) dirty_all();
             break;
-        case TUI_KEY_RIGHT:
-            if (CX < linelen) CX++;
-            else if (CY < NLINES - 1) { CY++; CX = 0; }
+        }
+        case TUI_KEY_RIGHT: {
+            int d = chunk_of_col(CY, CX);
+            if (CX < chunk_end(CY, d)) {
+                CX++;
+            } else if (d + 1 < line_nchunks(CY)) {
+                CX = chunk_start(CY, d + 1);
+            } else if (CY < NLINES - 1) { CY++; CX = 0; }
             if (W->mark_active) dirty_all();
             break;
+        }
         case TUI_KEY_HOME:
             CX = 0;
             if (W->mark_active) dirty_all();
@@ -920,13 +1095,13 @@ int main(int argc, char **argv)
             if (W->mark_active) dirty_all();
             break;
         case TUI_KEY_PGUP:
-            CY -= EDIT_ROWS;
-            if (CY < 0) CY = 0;
+            cursor_to_disp_row(disp_row_of_line(CY) +
+                               chunk_of_col(CY, CX) - EDIT_ROWS);
             if (W->mark_active) dirty_all();
             break;
         case TUI_KEY_PGDN:
-            CY += EDIT_ROWS;
-            if (CY >= NLINES) CY = NLINES - 1;
+            cursor_to_disp_row(disp_row_of_line(CY) +
+                               chunk_of_col(CY, CX) + EDIT_ROWS);
             if (W->mark_active) dirty_all();
             break;
 
